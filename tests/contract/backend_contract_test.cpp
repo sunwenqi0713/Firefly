@@ -127,7 +127,7 @@ int TestCloseAndDeadline(const std::shared_ptr<InjectionContext>& ctx) {
   auto responder = endpoints->CreateResponder();
   if (!responder) return 108;
   std::string endpoint;
-  if (responder->Bind(&endpoint) != TransferStatus::kOk) return 109;
+  if (responder->Bind(&endpoint, nullptr) != TransferStatus::kOk) return 109;
   std::promise<void> rep_entered;
   auto rep_entered_future = rep_entered.get_future();
   std::promise<TransferStatus> rep_done;

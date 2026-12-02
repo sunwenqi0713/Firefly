@@ -34,7 +34,7 @@ enum class FailAt {
 
 class StubPublisher final : public Publisher {
  public:
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string*) override {
     if (endpoint) *endpoint = "stub://pub";
     return TransferStatus::kOk;
   }
@@ -66,7 +66,7 @@ class StubRequester final : public RpcRequester {
 class StubResponder final : public RpcResponder {
  public:
   explicit StubResponder(bool fail_bind) : fail_bind_(fail_bind) {}
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string*) override {
     if (fail_bind_) return TransferStatus::kIoError;
     if (endpoint) *endpoint = "stub://rep";
     return TransferStatus::kOk;

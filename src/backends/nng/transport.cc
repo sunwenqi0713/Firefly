@@ -73,13 +73,13 @@ class NngPublisher final : public Publisher {
  public:
   explicit NngPublisher(std::unique_ptr<NngSocket> sock) : sock_(std::move(sock)) {}
 
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string* error) override {
     if (endpoint == nullptr) return TransferStatus::kInvalidArgument;
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     std::lock_guard<std::mutex> lock(io_mutex_);
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     nng_listener listener = NNG_LISTENER_INITIALIZER;
-    if (!ListenOnEphemeralPort(sock_->Socket(), &listener, endpoint)) {
+    if (!BindTcpLoopbackPort(sock_->Socket(), &listener, endpoint, error)) {
       return TransferStatus::kIoError;
     }
     return TransferStatus::kOk;
@@ -328,13 +328,13 @@ class NngResponder final : public RpcResponder {
   explicit NngResponder(std::unique_ptr<NngSocket> sock) : sock_(std::move(sock)) {}
   ~NngResponder() override { Close(); }
 
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string* error) override {
     if (endpoint == nullptr) return TransferStatus::kInvalidArgument;
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     std::lock_guard<std::mutex> lock(io_mutex_);
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     nng_listener listener = NNG_LISTENER_INITIALIZER;
-    if (!ListenOnEphemeralPort(sock_->Socket(), &listener, endpoint)) {
+    if (!BindTcpLoopbackPort(sock_->Socket(), &listener, endpoint, error)) {
       return TransferStatus::kIoError;
     }
     return TransferStatus::kOk;

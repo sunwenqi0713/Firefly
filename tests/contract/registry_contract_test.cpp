@@ -64,7 +64,7 @@ std::pair<int, int> PickFreePorts() {
     nng_listener listener = NNG_LISTENER_INITIALIZER;
     std::string url;
     if (nng_pub0_open(&sock) != 0 ||
-        !firefly::detail::ListenOnEphemeralPort(sock, &listener, &url)) {
+        !firefly::detail::BindTcpLoopbackPort(sock, &listener, &url, nullptr)) {
       for (auto s : socks) nng_close(s);
       return {};
     }
@@ -268,7 +268,7 @@ struct FailRegistry final : IRegistry {
 
 struct CountingPublisher final : Publisher {
   explicit CountingPublisher(int* closes) : closes_(closes) {}
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string*) override {
     *endpoint = "fake://bind";
     return TransferStatus::kOk;
   }
@@ -295,7 +295,7 @@ struct CountingSubscriber final : Subscriber {
 
 struct CountingResponder final : RpcResponder {
   explicit CountingResponder(int* closes) : closes_(closes) {}
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string*) override {
     *endpoint = "fake://rep";
     return TransferStatus::kOk;
   }

@@ -177,10 +177,14 @@ Result<std::shared_ptr<ServiceHandle>> CreateServiceCore(
     return {nullptr, ErrorCode::kTransport,
             where + "endpoint create(RpcResponder) failed"};
   }
-  TransferStatus bound = core->responder->Bind(&core->url);
+  std::string bind_error;
+  TransferStatus bound = core->responder->Bind(&core->url, &bind_error);
   if (bound != TransferStatus::kOk) {
+    FY_ERROR("service[%s]: bind loopback port failed: %s", service_name.c_str(),
+             bind_error.empty() ? "(no detail)" : bind_error.c_str());
     return {nullptr, ErrorCode::kTransport,
-            where + "bind ephemeral port failed"};
+            where + "bind loopback port failed" +
+                (bind_error.empty() ? "" : ": " + bind_error)};
   }
   EndpointRecord record;
   record.kind = RegistryKind::kService;
