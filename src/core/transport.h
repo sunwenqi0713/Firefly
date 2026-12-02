@@ -87,6 +87,10 @@ class RpcResponder {
 class IEndpointFactory {
  public:
   virtual ~IEndpointFactory() = default;
+  // 数据面后端标识（"nng" / "memory"）。Core 用它给注册记录打标，并以同一
+  // 标识过滤发现快照、对端存在性与服务就绪判定——数据面不兼容的地址不能
+  // 进入连接选择。与 EndpointRecord::backend 同一命名空间。
+  virtual const char* BackendName() const = 0;
   virtual std::unique_ptr<Publisher> CreatePublisher() = 0;
   virtual std::unique_ptr<Subscriber> CreateSubscriber() = 0;
   virtual std::unique_ptr<RpcRequester> CreateRequester() = 0;

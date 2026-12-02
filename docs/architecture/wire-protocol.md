@@ -44,7 +44,7 @@
 | `UNREG` | `<kind>\t<name>\t<address>\t<id>` | 注销，只按 `id` 生效 |
 | `QLIST` | `<kind>\t<name>\t<backend>` | 列记录，`backend` 为空表示不过滤 |
 | `LIST` | `<kind>\t<name>` | 旧版列地址；`QLIST` 不可用时回退 |
-| `HAS` | `<kind>\t<name>` | 是否存在记录 |
+| `HAS` | `<kind>\t<name>[\t<backend>]` | 是否存在记录；`backend` 可选，缺省或空串表示不按后端过滤（旧版主实例只读前三个字段） |
 
 ### 3.2 响应
 

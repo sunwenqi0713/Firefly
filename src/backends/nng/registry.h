@@ -69,9 +69,10 @@ class Registry final : public IRegistry {
   std::vector<EndpointRecord> Query(
       RegistryKind kind, const std::string& name,
       const std::string& backend = std::string()) override;
-  bool Has(RegistryKind kind, const std::string& name) override;
+  bool Has(RegistryKind kind, const std::string& name,
+           const std::string& backend = std::string()) override;
   int Watch(RegistryKind kind, const std::string& name,
-            WatchCallback&& cb) override;
+            const std::string& backend, WatchCallback&& cb) override;
   void Unwatch(int id) override;
   void Clear() override { Stop(); }
 

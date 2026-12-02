@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
 
   WatchProbe probe;
   const int watch = reg.Watch(
-      Kind::kWriter, watch_name,
+      Kind::kWriter, watch_name, std::string(),
       [&probe](const std::vector<EndpointRecord>& snapshot) {
         probe.Update(snapshot);
       });

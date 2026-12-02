@@ -256,8 +256,10 @@ struct FailRegistry final : IRegistry {
                                     const std::string&) override {
     return {};
   }
-  bool Has(RegistryKind, const std::string&) override { return false; }
-  int Watch(RegistryKind, const std::string&,
+  bool Has(RegistryKind, const std::string&, const std::string&) override {
+    return false;
+  }
+  int Watch(RegistryKind, const std::string&, const std::string&,
             firefly::detail::WatchCallback&&) override {
     return 0;
   }
@@ -320,6 +322,7 @@ struct CountingRequester final : RpcRequester {
 };
 
 struct CountingEndpoints final : IEndpointFactory {
+  const char* BackendName() const override { return "counting"; }
   std::unique_ptr<Publisher> CreatePublisher() override {
     return std::make_unique<CountingPublisher>(&publisher_closes);
   }

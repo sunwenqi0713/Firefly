@@ -509,8 +509,9 @@ int NewRegFollower() {
   std::promise<std::vector<std::string>> snapshot;
   auto future = snapshot.get_future();
   std::atomic<bool> once{false};
+  // 空 backend：互操作用例要看全部记录，不按后端过滤。
   const int watch = reg->Watch(
-      RegistryKind::kService, kLegacySvcName,
+      RegistryKind::kService, kLegacySvcName, std::string(),
       [&](const std::vector<EndpointRecord>& records) {
         if (once.exchange(true)) return;
         std::vector<std::string> addresses;

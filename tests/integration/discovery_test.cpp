@@ -41,7 +41,8 @@ int main() {
   std::atomic<bool> initial_set{false};
   std::atomic<bool> updated_set{false};
   const int watch = reg.Watch(
-      Kind::kWriter, "chatter", [&](const std::vector<EndpointRecord>& snapshot) {
+      Kind::kWriter, "chatter", std::string(),
+      [&](const std::vector<EndpointRecord>& snapshot) {
         if (snapshot.size() == 2 && !initial_set.exchange(true)) {
           initial.set_value(snapshot.size());
         } else if (snapshot.size() == 3 && !updated_set.exchange(true)) {

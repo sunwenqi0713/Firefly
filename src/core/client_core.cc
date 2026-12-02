@@ -136,7 +136,8 @@ struct ClientCore final : ClientHandle {
       return ErrorCode::kNotReady;
     }
     if (RemainingMs(call.deadline) <= 0) return ErrorCode::kTimeout;
-    auto records = registry->Query(RegistryKind::kService, service_name);
+    auto records =
+        registry->Query(RegistryKind::kService, service_name, backend_);
     if (shutdown_requested_.load(std::memory_order_acquire)) {
       return ErrorCode::kNotReady;
     }
@@ -351,6 +352,8 @@ struct ClientCore final : ClientHandle {
   std::string service_name;
   std::unique_ptr<RpcRequester> requester;
   std::shared_ptr<IRegistry> registry;
+  // 数据面后端标识：发现查询与就绪判定都按它过滤，避免连到不兼容后端。
+  std::string backend_;
 
   // 同步与异步共用的有界队列 + 单一 I/O 执行者。
   std::mutex queue_mutex_;
@@ -387,6 +390,7 @@ Result<std::shared_ptr<ClientHandle>> CreateClientCore(
   auto core = std::make_shared<ClientCore>(std::move(requester), registry);
   core->node_name = node_name;
   core->service_name = service_name;
+  core->backend_ = endpoints->BackendName();
   core->StartIo();
   return {core, ErrorCode::kOk, ""};
 }
@@ -446,7 +450,8 @@ void ClientShutdownCore(ClientHandle* handle) {
 bool ClientServiceIsReady(const ClientHandle* handle) {
   auto* core = static_cast<const ClientCore*>(handle);
   if (!core || core->shutdown_requested_.load()) return false;
-  return core->registry->Has(RegistryKind::kService, core->service_name);
+  return core->registry->Has(RegistryKind::kService, core->service_name,
+                             core->backend_);
 }
 
 bool ClientWaitForService(const ClientHandle* handle,
@@ -459,7 +464,8 @@ bool ClientWaitForService(const ClientHandle* handle,
                : std::chrono::steady_clock::now() + *timeout;
   constexpr auto poll = std::chrono::milliseconds(50);
   while (true) {
-    if (core->registry->Has(RegistryKind::kService, core->service_name)) {
+    if (core->registry->Has(RegistryKind::kService, core->service_name,
+                            core->backend_)) {
       return true;
     }
     if (!infinite && std::chrono::steady_clock::now() >= deadline) return false;

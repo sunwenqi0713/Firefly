@@ -88,6 +88,7 @@ class StubResponder final : public RpcResponder {
 class FailingFactory final : public IEndpointFactory {
  public:
   explicit FailingFactory(FailAt at) : at_(at) {}
+  const char* BackendName() const override { return "fake"; }
   std::unique_ptr<Publisher> CreatePublisher() override {
     return std::make_unique<StubPublisher>();
   }
@@ -129,8 +130,11 @@ class FailingRegistry final : public IRegistry {
                                     const std::string&) override {
     return {};
   }
-  bool Has(RegistryKind, const std::string&) override { return false; }
-  int Watch(RegistryKind, const std::string&, WatchCallback&&) override {
+  bool Has(RegistryKind, const std::string&, const std::string&) override {
+    return false;
+  }
+  int Watch(RegistryKind, const std::string&, const std::string&,
+            WatchCallback&&) override {
     return at_ == FailAt::kWatch ? 0 : next_watch_++;
   }
   void Unwatch(int) override {}

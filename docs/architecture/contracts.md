@@ -114,7 +114,7 @@ stateDiagram-v2
 默认 NNG 组合使用 Primary 与 Follower：第一个绑定发现地址的进程提供 REP 查询与 PUB 变更广播，其余进程用 REQ 查询并经 SUB 接收变更。Follower 首次 Watch 从 Primary 主动取得快照，并用本地修订记录保护查询期间已收到的变更。
 
 - 同一发现键的快照与增量应在有序派发域交付。查询开始后已观察到的更新或注销优先于旧快照。定期对账（3 秒）以主实例的权威快照**双向**对账：补上漏广播的新增，并移除远端已不存在的记录；只有「查询成功」才具权威性，查询失败（超时/不可达）保留本地记录等下一轮。
-- `Query()`、Watch 记录与就绪判定需共同维护兼容性。`backend` 字段支持过滤，但 Core 的连接与就绪路径尚未统一应用（G2）。
+- `Query()`、`Has()`、Watch 快照与就绪判定使用**同一** `backend` 规则：Core 以自己的数据面后端标识（`IEndpointFactory::BackendName()`）注册记录，并在查询、存在性判断与订阅时按同一标识过滤；空串表示不过滤。因此同名但后端不兼容的端点既不参与就绪判定，也不会被选为连接目标，而 `Watch` 只把本后端的地址交给 `UpdatePublishers`。旧记录缺 `backend` 时由 Registry 按自身默认后端补齐，同名后端的新版 Core 仍能看见旧版进程注册的端点。
 - `Clear()` 清理默认发现的记录与订阅，之后重新初始化可重启默认依赖。内存 Registry 可见范围限于进程内。数据端点绑定回环地址，发现 REP/PUB 地址由 `FIREFLY_DISCOVERY_REP_URL`、`FIREFLY_DISCOVERY_PUB_URL` 配置（后者只控制发现地址）。
 - Primary/Follower 角色在启动时确定。协议使用显式注册与注销，缺少进程租约回收与运行中 Primary 自动切换；部署时应把发现中心存续与端点存续视为独立状态。
 
@@ -180,6 +180,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 数据端点由操作系统分配端口：发布地址可拨号、端口互不重复、释放后可重新监听 | `port_allocation_test` |
 | `Bind` 失败带后端错误细节；回读不可解析（含 `:0`）时不发布地址 | `port_allocation_test` |
 | POSIX 信号只做异步信号安全通知；重复信号与 `Clear()` 后重新 `Init()` 都能再次等待关停 | `signal_shutdown_test`（仅 POSIX 构建） |
+| 同名不同后端的端点并存时，注册、查询、快照、就绪判定与 RPC 选路使用同一后端规则 | `backend_filter_test`（ON/OFF 双后端） |
 | 公开 target 自带 `cxx_std_17`，Protobuf 按 CONFIG → MODULE 回退，安装后 `find_package` 与 `add_subdirectory` 都能消费 | `scripts/check_install.sh` + `tests/downstream`（构建门禁，非 CTest） |
 
 测试分组、运行命令与跨进程端口约定见 [guides/testing.md](../guides/testing.md)。

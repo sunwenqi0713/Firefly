@@ -84,13 +84,23 @@ class BlockingRegistry final : public IRegistry {
     rec.id = 1;
     rec.kind = kind;
     rec.name = name;
-    rec.backend = "fake";
+    // 与 Client 同后端：本构建的数据面后端名，否则会被 G2 过滤掉。
+#if FIREFLY_WITH_NNG
+    rec.backend = "nng";
+#else
+    rec.backend = "memory";
+#endif
     rec.address = "fake://service";
     return {rec};
   }
 
-  bool Has(RegistryKind, const std::string&) override { return true; }
-  int Watch(RegistryKind, const std::string&, WatchCallback&&) override { return 1; }
+  bool Has(RegistryKind, const std::string&, const std::string&) override {
+    return true;
+  }
+  int Watch(RegistryKind, const std::string&, const std::string&,
+            WatchCallback&&) override {
+    return 1;
+  }
   void Unwatch(int) override {}
   void Clear() override {}
 
@@ -161,6 +171,8 @@ class SingleRequesterFactory final : public IEndpointFactory {
  public:
   explicit SingleRequesterFactory(std::unique_ptr<RpcRequester> requester)
       : requester_(std::move(requester)) {}
+
+  const char* BackendName() const override { return "fake"; }
 
   std::unique_ptr<Publisher> CreatePublisher() override { return nullptr; }
   std::unique_ptr<Subscriber> CreateSubscriber() override { return nullptr; }

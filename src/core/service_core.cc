@@ -130,6 +130,8 @@ struct ServiceCore final : ServiceHandle {
   std::string service_name;
   std::string url;
   std::shared_ptr<IRegistry> registry;
+  // 数据面后端标识：注册打标用（见 G2 契约）。
+  std::string backend_;
   EndpointRecordId record_id_ = 0;
   OnRequestFunc on_request;
 
@@ -186,10 +188,12 @@ Result<std::shared_ptr<ServiceHandle>> CreateServiceCore(
             where + "bind loopback port failed" +
                 (bind_error.empty() ? "" : ": " + bind_error)};
   }
+  core->backend_ = endpoints->BackendName();
   EndpointRecord record;
   record.kind = RegistryKind::kService;
   record.name = service_name;
   record.address = core->url;
+  record.backend = core->backend_;
   core->record_id_ = registry->Register(record);
   if (core->record_id_ == 0) {
     return {nullptr, ErrorCode::kTransport,

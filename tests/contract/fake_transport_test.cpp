@@ -217,6 +217,7 @@ class FakeResponder final : public firefly::detail::RpcResponder {
 class FakeEndpointFactory final : public IEndpointFactory {
  public:
   explicit FakeEndpointFactory(std::shared_ptr<SharedBus> bus) : bus_(std::move(bus)) {}
+  const char* BackendName() const override { return "fake"; }
   std::unique_ptr<Publisher> CreatePublisher() override {
     return std::make_unique<FakePublisher>(bus_);
   }
@@ -238,7 +239,7 @@ class FakeRegistry final : public IRegistry {
  public:
   EndpointRecordId Register(const EndpointRecord& in) override {
     EndpointRecord rec = in;
-    std::vector<WatchCallback> callbacks;
+    std::vector<WatchEntry> watchers;
     std::vector<EndpointRecord> snapshot;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -246,14 +247,14 @@ class FakeRegistry final : public IRegistry {
       if (rec.backend.empty()) rec.backend = "fake";
       table_[rec.id] = rec;
       snapshot = SnapshotLocked(rec.kind, rec.name);
-      callbacks = WatchersLocked(rec.kind, rec.name);
+      watchers = WatchersLocked(rec.kind, rec.name);
     }
-    Dispatch(callbacks, snapshot);
+    Dispatch(watchers, snapshot);
     return rec.id;
   }
 
   bool Unregister(EndpointRecordId id) override {
-    std::vector<WatchCallback> callbacks;
+    std::vector<WatchEntry> watchers;
     std::vector<EndpointRecord> snapshot;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -263,9 +264,9 @@ class FakeRegistry final : public IRegistry {
       const auto name = it->second.name;
       table_.erase(it);
       snapshot = SnapshotLocked(kind, name);
-      callbacks = WatchersLocked(kind, name);
+      watchers = WatchersLocked(kind, name);
     }
-    Dispatch(callbacks, snapshot);
+    Dispatch(watchers, snapshot);
     return true;
   }
 
@@ -282,20 +283,26 @@ class FakeRegistry final : public IRegistry {
     return out;
   }
 
-  bool Has(RegistryKind kind, const std::string& name) override {
+  bool Has(RegistryKind kind, const std::string& name,
+           const std::string& backend) override {
     std::lock_guard<std::mutex> lock(mutex_);
-    return !SnapshotLocked(kind, name).empty();
+    for (const auto& rec : SnapshotLocked(kind, name)) {
+      if (backend.empty() || rec.backend == backend) return true;
+    }
+    return false;
   }
 
   int Watch(RegistryKind kind, const std::string& name,
-            WatchCallback&& cb) override {
+            const std::string& backend, WatchCallback&& cb) override {
     std::vector<EndpointRecord> snapshot;
+    std::vector<WatchEntry> self;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       const int id = next_watch_id_++;
-      watches_.push_back(WatchEntry{id, kind, name, std::move(cb)});
+      watches_.push_back(WatchEntry{id, kind, name, backend, std::move(cb)});
+      self.push_back(watches_.back());
       snapshot = SnapshotLocked(kind, name);
-      Dispatch({watches_.back().cb}, snapshot);
+      Dispatch(self, snapshot);
       return id;
     }
   }
@@ -321,6 +328,7 @@ class FakeRegistry final : public IRegistry {
     int id;
     RegistryKind kind;
     std::string name;
+    std::string backend;
     WatchCallback cb;
   };
 
@@ -335,19 +343,28 @@ class FakeRegistry final : public IRegistry {
     return out;
   }
 
-  std::vector<WatchCallback> WatchersLocked(RegistryKind kind,
-                                            const std::string& name) const {
-    std::vector<WatchCallback> out;
+  std::vector<WatchEntry> WatchersLocked(RegistryKind kind,
+                                         const std::string& name) const {
+    std::vector<WatchEntry> out;
     for (const auto& w : watches_) {
-      if (w.kind == kind && w.name == name) out.push_back(w.cb);
+      if (w.kind == kind && w.name == name) out.push_back(w);
     }
     return out;
   }
 
-  static void Dispatch(const std::vector<WatchCallback>& callbacks,
+  static void Dispatch(const std::vector<WatchEntry>& watchers,
                        const std::vector<EndpointRecord>& snapshot) {
-    for (const auto& cb : callbacks) {
-      if (cb) cb(snapshot);
+    for (const auto& w : watchers) {
+      if (!w.cb) continue;
+      if (w.backend.empty()) {
+        w.cb(snapshot);
+        continue;
+      }
+      std::vector<EndpointRecord> view;
+      for (const auto& rec : snapshot) {
+        if (rec.backend == w.backend) view.push_back(rec);
+      }
+      w.cb(view);
     }
   }
 

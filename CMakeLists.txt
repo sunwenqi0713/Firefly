@@ -260,6 +260,10 @@ if(FIREFLY_WITH_NNG)
       tests/integration/port_allocation_test.cpp)
   use_firefly_internal(firefly_port_allocation_test)
 endif()
+# 2.2 G2 回归：注册、发现快照、就绪判定与连接选择使用同一后端规则。
+add_firefly_test(firefly_backend_filter_test
+    tests/contract/backend_filter_test.cpp)
+use_firefly_internal(firefly_backend_filter_test)
 add_firefly_test(firefly_e2e_test tests/integration/e2e_test.cpp)
 add_firefly_test(firefly_reader_test tests/integration/reader_test.cpp)
 add_firefly_test(firefly_client_test tests/integration/client_test.cpp)
@@ -392,7 +396,7 @@ set(FIREFLY_PORT_LOCK_TESTS
     deprecated_compat_test shutdown_test request_cancel_test duplicate_test
     endpoint_lifecycle_test callback_contract_test callback_context_test
     stats_test fake_transport_test creation_failure_test clear_wait_test review_regression_test
-    concurrency_contract_test registry_contract_test)
+    concurrency_contract_test registry_contract_test backend_filter_test)
 if(FIREFLY_WITH_NNG)
   list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test)
 endif()

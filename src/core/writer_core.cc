@@ -23,6 +23,8 @@ struct WriterCore final : WriterHandle {
 
   ChannelConfig config;
   std::string url;
+  // 数据面后端标识：注册打标与 HasReader 过滤都用它（见 G2 契约）。
+  std::string backend_;
   EndpointRecordId record_id_ = 0;
   std::unique_ptr<Publisher> publisher;
   std::shared_ptr<IRegistry> registry;
@@ -72,10 +74,12 @@ Result<std::shared_ptr<WriterHandle>> CreateWriterCore(
             where + "bind loopback port failed" +
                 (bind_error.empty() ? "" : ": " + bind_error)};
   }
+  core->backend_ = endpoints->BackendName();
   EndpointRecord record;
   record.kind = RegistryKind::kWriter;
   record.name = config.channel_name;
   record.address = core->url;
+  record.backend = core->backend_;
   core->record_id_ = registry->Register(record);
   if (core->record_id_ == 0) {
     core->publisher->Close();
@@ -92,7 +96,8 @@ bool WriterHasReader(const WriterHandle* handle) {
     return false;
   }
   // PUB 即使无订阅者也会 send 成功；显式查注册中心以获得 kNoSubscriber。
-  return core->registry->Has(RegistryKind::kReader, core->config.channel_name);
+  return core->registry->Has(RegistryKind::kReader, core->config.channel_name,
+                             core->backend_);
 }
 
 WriteStatus WriterWriteBytes(WriterHandle* handle, const std::string& bytes) {

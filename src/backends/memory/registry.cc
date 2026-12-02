@@ -20,8 +20,20 @@ struct WatchEntry {
   int id;
   RegistryKind kind;
   std::string name;
+  std::string backend;  // 空串表示不过滤；非空时只回传该后端的记录
   WatchCallback cb;
 };
+
+// 订阅者视角：backend 为空返回全集，否则只保留该后端的记录。
+std::vector<EndpointRecord> ViewFor(const std::vector<EndpointRecord>& all,
+                                    const std::string& backend) {
+  if (backend.empty()) return all;
+  std::vector<EndpointRecord> out;
+  for (const auto& rec : all) {
+    if (rec.backend == backend) out.push_back(rec);
+  }
+  return out;
+}
 
 std::string Key(RegistryKind kind, const std::string& name) {
   switch (kind) {
@@ -39,7 +51,7 @@ class MemoryRegistry final : public IRegistry {
  public:
   EndpointRecordId Register(const EndpointRecord& in) override {
     EndpointRecord rec = in;
-    std::vector<WatchCallback> callbacks;
+    std::vector<WatchEntry> watchers;
     std::vector<EndpointRecord> snapshot;
     {
       std::lock_guard<std::mutex> dispatch(dispatch_mutex_);
@@ -53,15 +65,15 @@ class MemoryRegistry final : public IRegistry {
         by_key_[Key(rec.kind, rec.name)].insert(rec.id);
         snapshot = SnapshotLocked(rec.kind, rec.name);
       }
-      callbacks = WatchersLocked(rec.kind, rec.name);
-      Dispatch(callbacks, snapshot);
+      watchers = WatchersLocked(rec.kind, rec.name);
+      Dispatch(watchers, snapshot);
     }
     return rec.id;
   }
 
   bool Unregister(EndpointRecordId id) override {
     if (id == 0) return true;
-    std::vector<WatchCallback> callbacks;
+    std::vector<WatchEntry> watchers;
     std::vector<EndpointRecord> snapshot;
     RegistryKind kind = RegistryKind::kWriter;
     std::string name;
@@ -81,45 +93,43 @@ class MemoryRegistry final : public IRegistry {
         }
         snapshot = SnapshotLocked(kind, name);
       }
-      callbacks = WatchersLocked(kind, name);
+      watchers = WatchersLocked(kind, name);
     }
-    Dispatch(callbacks, snapshot);
+    Dispatch(watchers, snapshot);
     return true;
   }
 
   std::vector<EndpointRecord> Query(RegistryKind kind, const std::string& name,
                                     const std::string& backend) override {
     std::lock_guard<std::mutex> data(data_mutex_);
-    auto all = SnapshotLocked(kind, name);
-    if (backend.empty()) return all;
-    std::vector<EndpointRecord> out;
-    for (const auto& rec : all) {
-      if (rec.backend == backend) out.push_back(rec);
-    }
-    return out;
+    return ViewFor(SnapshotLocked(kind, name), backend);
   }
 
-  bool Has(RegistryKind kind, const std::string& name) override {
+  bool Has(RegistryKind kind, const std::string& name,
+           const std::string& backend) override {
     std::lock_guard<std::mutex> data(data_mutex_);
-    return !SnapshotLocked(kind, name).empty();
+    return !ViewFor(SnapshotLocked(kind, name), backend).empty();
   }
 
   int Watch(RegistryKind kind, const std::string& name,
-            WatchCallback&& cb) override {
+            const std::string& backend, WatchCallback&& cb) override {
     std::vector<EndpointRecord> snapshot;
+    std::vector<WatchEntry> self;
     int watch_id = 0;
     {
       std::lock_guard<std::mutex> dispatch(dispatch_mutex_);
       {
         std::lock_guard<std::mutex> sub(sub_mutex_);
         watch_id = next_watch_id_++;
-        watches_.push_back(WatchEntry{watch_id, kind, name, std::move(cb)});
+        watches_.push_back(
+            WatchEntry{watch_id, kind, name, backend, std::move(cb)});
+        self.push_back(watches_.back());
       }
       {
         std::lock_guard<std::mutex> data(data_mutex_);
         snapshot = SnapshotLocked(kind, name);
       }
-      Dispatch({watches_.back().cb}, snapshot);
+      Dispatch(self, snapshot);
     }
     return watch_id;
   }
@@ -158,20 +168,22 @@ class MemoryRegistry final : public IRegistry {
     return out;
   }
 
-  std::vector<WatchCallback> WatchersLocked(RegistryKind kind,
-                                            const std::string& name) const {
-    std::vector<WatchCallback> out;
+  std::vector<WatchEntry> WatchersLocked(RegistryKind kind,
+                                         const std::string& name) const {
+    std::vector<WatchEntry> out;
     for (const auto& w : watches_) {
-      if (w.kind == kind && w.name == name && w.cb) out.push_back(w.cb);
+      if (w.kind == kind && w.name == name && w.cb) out.push_back(w);
     }
     return out;
   }
 
-  static void Dispatch(const std::vector<WatchCallback>& callbacks,
+  // 逐订阅者计算视图：不同 backend 的 watcher 只看到各自后端的记录。
+  static void Dispatch(const std::vector<WatchEntry>& watchers,
                        const std::vector<EndpointRecord>& snapshot) {
-    for (const auto& cb : callbacks) {
+    for (const auto& w : watchers) {
+      if (!w.cb) continue;
       try {
-        cb(snapshot);
+        w.cb(ViewFor(snapshot, w.backend));
       } catch (...) {
         FY_ERROR("memory registry: watch callback threw");
       }

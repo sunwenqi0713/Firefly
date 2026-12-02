@@ -50,8 +50,11 @@ struct RegistryEvent {
 //              同一次注册在 Watch 快照与 Query 结果里 id 不变。
 //   kind/name —— 发现键；同一 kind+name 下允许多条记录（多 Writer、多 Reader、
 //              多 Service 实例并存），Query 必须全部返回，不得相互覆盖。
-//   backend —— 后端标识（如 "nng"/"fake"）；由 Registry 实现填充，Core 传入
-//              空串表示交由注册中心决定。Query 的 backend 过滤为空串表示不过滤。
+//   backend —— 数据面后端标识（如 "nng"/"memory"/"fake"）。Core 注册时写入
+//              自己 IEndpointFactory::BackendName()，并在 Query/Has/Watch 用
+//              同一标识过滤；空串表示不过滤（旧路径与测试用）。缺字段的旧
+//              记录由 Registry 按自身默认后端补齐，所以旧版进程注册的端点仍
+//              能被同名后端的新版 Core 看见。
 //   address —— 监听地址串；Reader 没有监听地址时以空串占位独立登记，不能被
 //              同通道其他 Reader 的占位记录合并，删除其中一个不影响其余。
 // 注意区分两个 id：本记录的 EndpointRecordId 是“注册句柄”；已有的 EndpointId
@@ -102,10 +105,13 @@ class IRegistry {
   virtual std::vector<EndpointRecord> Query(
       RegistryKind kind, const std::string& name,
       const std::string& backend = std::string()) = 0;
-  virtual bool Has(RegistryKind kind, const std::string& name) = 0;
-  // 注册即回传当前一致快照，此后每次变更再回传该键的完整快照。
+  // 按 kind+name 判断存在性；backend 非空时只统计该后端的记录。
+  virtual bool Has(RegistryKind kind, const std::string& name,
+                   const std::string& backend = std::string()) = 0;
+  // 注册即回传当前一致快照（backend 非空时只含该后端的记录），此后该键
+  // 每次变更再回传该订阅者视角的完整快照。backend 与 Query/Has 同一规则。
   virtual int Watch(RegistryKind kind, const std::string& name,
-                    WatchCallback&& cb) = 0;
+                    const std::string& backend, WatchCallback&& cb) = 0;
   virtual void Unwatch(int id) = 0;
   // 幂等：停线程/监听器，清空记录与订阅；可再次 Register/Watch 重启。
   virtual void Clear() = 0;

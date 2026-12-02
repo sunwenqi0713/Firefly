@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -58,6 +59,7 @@ struct WatchEntry {
   int id;
   Kind kind;
   std::string name;
+  std::string backend;  // 空串=不过滤；非空时只回传该后端的记录
   WatchCallback cb;
 };
 
@@ -219,21 +221,35 @@ EndpointRecordId MakeLocalId(Registry::Impl& impl) {
          (impl.next_local_id_++ & 0xffffffffULL);
 }
 
-std::vector<EndpointRecord> SnapshotLocked(Registry::Impl& impl, Kind kind,
-                                           const std::string& name) {
+// 订阅者视角：backend 为空返回全集，否则只保留该后端的记录。
+std::vector<EndpointRecord> ViewFor(const std::vector<EndpointRecord>& all,
+                                    const std::string& backend) {
+  if (backend.empty()) return all;
+  std::vector<EndpointRecord> out;
+  for (const auto& rec : all) {
+    if (rec.backend == backend) out.push_back(rec);
+  }
+  return out;
+}
+
+std::vector<EndpointRecord> SnapshotLocked(
+    Registry::Impl& impl, Kind kind, const std::string& name,
+    const std::string& backend = std::string()) {
   std::vector<EndpointRecord> out;
   const auto it = impl.by_key_.find(Key(kind, name));
   if (it == impl.by_key_.end()) return out;
   for (EndpointRecordId id : it->second) {
     const auto rec = impl.records_.find(id);
-    if (rec != impl.records_.end()) out.push_back(rec->second);
+    if (rec == impl.records_.end()) continue;
+    if (!backend.empty() && rec->second.backend != backend) continue;
+    out.push_back(rec->second);
   }
   return out;
 }
 
 // 调用前持有 dispatch_mutex_；本函数内部取得 data_mutex_ 与 sub_mutex_。
 void DispatchLocked(Registry::Impl& impl, Kind kind, const std::string& name) {
-  std::vector<WatchCallback> callbacks;
+  std::vector<WatchEntry> watchers;
   std::vector<EndpointRecord> snapshot;
   {
     std::lock_guard<std::mutex> data(impl.data_mutex_);
@@ -242,12 +258,12 @@ void DispatchLocked(Registry::Impl& impl, Kind kind, const std::string& name) {
   {
     std::lock_guard<std::mutex> sub(impl.sub_mutex_);
     for (const auto& w : impl.watches_) {
-      if (w.kind == kind && w.name == name && w.cb) callbacks.push_back(w.cb);
+      if (w.kind == kind && w.name == name && w.cb) watchers.push_back(w);
     }
   }
-  for (const auto& cb : callbacks) {
+  for (const auto& w : watchers) {
     try {
-      cb(snapshot);
+      w.cb(ViewFor(snapshot, w.backend));
     } catch (...) {
       FY_ERROR("registry: watch callback threw");
     }
@@ -371,26 +387,22 @@ std::string Execute(Registry::Impl& impl, const std::string& req) {
     std::vector<EndpointRecord> records;
     {
       std::lock_guard<std::mutex> data(impl.data_mutex_);
-      records = SnapshotLocked(impl, k, name);
-    }
-    if (!backend.empty()) {
-      records.erase(std::remove_if(records.begin(), records.end(),
-                                   [&backend](const EndpointRecord& r) {
-                                     return r.backend != backend;
-                                   }),
-                    records.end());
+      records = SnapshotLocked(impl, k, name, backend);
     }
     return FormatRecords(records);
   }
   if (cmd == "LIST" || cmd == "HAS") {
     std::getline(in, kind, '\t');
     std::getline(in, name, '\t');
+    // HAS 可选第 4 字段 backend；LIST 保持 3 字段，缺字段时为空=不过滤。
+    // 旧版主实例只读到 name，会忽略该字段并退化为不按后端过滤。
+    std::getline(in, backend, '\t');
     Kind k;
     if (!KindFromString(kind, &k)) return "ERR bad kind\n";
     std::vector<EndpointRecord> records;
     {
       std::lock_guard<std::mutex> data(impl.data_mutex_);
-      records = SnapshotLocked(impl, k, name);
+      records = SnapshotLocked(impl, k, name, backend);
     }
     bool has = !records.empty();
     std::vector<std::string> urls;
@@ -608,7 +620,7 @@ bool ListedInRemote(const EndpointRecord& local, const RemoteIdentity& remote) {
 // 里却没有的记录，说明注销广播丢了；只删除查询开始前未被本地更新的记录
 // （id_revision_ <= query_revision），避免误删查询期间到达的新增或变更。
 bool RemoveStaleLocked(Registry::Impl& impl, Kind kind,
-                       const std::string& name,
+                       const std::string& name, const std::string& backend,
                        const RemoteIdentity& remote,
                        std::uint64_t query_revision) {
   const auto index = impl.by_key_.find(Key(kind, name));
@@ -617,6 +629,9 @@ bool RemoveStaleLocked(Registry::Impl& impl, Kind kind,
   for (EndpointRecordId id : index->second) {
     const auto rec = impl.records_.find(id);
     if (rec == impl.records_.end()) continue;
+    // 对账只覆盖本后端：其它后端的记录不在这条订阅的权威快照里，
+    // 不能让它们被"远端没列出"误删。
+    if (!backend.empty() && rec->second.backend != backend) continue;
     const auto revised = impl.id_revision_.find(id);
     if (revised != impl.id_revision_.end() &&
         revised->second > query_revision) {
@@ -639,7 +654,7 @@ bool RemoveStaleLocked(Registry::Impl& impl, Kind kind,
 // 优先于快照，否则晚启动 Reader 可能先拿到旧快照再被过期记录污染。
 // 双向合并：补远端有、本地缺的记录，删远端无、本地仍留的记录。
 bool MergeSnapshotLocked(Registry::Impl& impl, Kind kind,
-                         const std::string& name,
+                         const std::string& name, const std::string& backend,
                          const std::vector<EndpointRecord>& remote,
                          std::uint64_t query_revision) {
   bool changed = false;
@@ -670,7 +685,8 @@ bool MergeSnapshotLocked(Registry::Impl& impl, Kind kind,
     ApplyLocked(impl, rec, true);
     changed = true;
   }
-  if (RemoveStaleLocked(impl, kind, name, identity, query_revision)) {
+  if (RemoveStaleLocked(impl, kind, name, backend, identity,
+                        query_revision)) {
     changed = true;
   }
   return changed;
@@ -681,25 +697,30 @@ bool MergeSnapshotLocked(Registry::Impl& impl, Kind kind,
 // 暂时不可达）不改变本地记录；查询成功但为空是权威结果，必须据此清空。
 void ReconcileWatches(Registry::Impl& impl) {
   if (impl.primary || !impl.running_.load()) return;
-  std::set<std::pair<Kind, std::string>> keys;
+  std::set<std::tuple<Kind, std::string, std::string>> keys;
   {
     std::lock_guard<std::mutex> sub(impl.sub_mutex_);
-    for (const auto& w : impl.watches_) keys.emplace(w.kind, w.name);
+    for (const auto& w : impl.watches_) {
+      keys.emplace(w.kind, w.name, w.backend);
+    }
   }
   for (const auto& key : keys) {
+    const Kind kind = std::get<0>(key);
+    const std::string& name = std::get<1>(key);
+    const std::string& backend = std::get<2>(key);
     std::uint64_t start_revision = 0;
     {
       std::lock_guard<std::mutex> data(impl.data_mutex_);
       start_revision = impl.revision_;
     }
     std::vector<EndpointRecord> remote;
-    if (!QueryRemote(impl, key.first, key.second, std::string(), &remote)) {
+    if (!QueryRemote(impl, kind, name, backend, &remote)) {
       continue;
     }
     std::lock_guard<std::mutex> dispatch(impl.dispatch_mutex_);
-    if (MergeSnapshotLocked(impl, key.first, key.second, remote,
+    if (MergeSnapshotLocked(impl, kind, name, backend, remote,
                             start_revision)) {
-      DispatchLocked(impl, key.first, key.second);
+      DispatchLocked(impl, kind, name);
     }
   }
 }
@@ -949,15 +970,19 @@ std::vector<EndpointRecord> Registry::Query(RegistryKind kind,
   return records;
 }
 
-bool Registry::Has(Kind kind, const std::string& name) {
+bool Registry::Has(Kind kind, const std::string& name,
+                   const std::string& backend) {
   if (!Start()) return false;
   std::string line = "HAS\t" + std::string(KindToString(kind)) + "\t" + name;
+  // 非空才追加：保持旧版 3 字段请求的形态，减少混部时的行为差异。
+  if (!backend.empty()) line += "\t" + backend;
   std::string resp =
       impl_->primary ? Execute(*impl_, line) : RemoteRequest(*impl_, line);
   return resp == "OK 1\n";
 }
 
-int Registry::Watch(Kind kind, const std::string& name, WatchCallback&& cb) {
+int Registry::Watch(Kind kind, const std::string& name,
+                    const std::string& backend, WatchCallback&& cb) {
   if (!Start()) return 0;
   int id = 0;
   std::vector<EndpointRecord> snapshot;
@@ -973,23 +998,23 @@ int Registry::Watch(Kind kind, const std::string& name, WatchCallback&& cb) {
       std::lock_guard<std::mutex> data(impl_->data_mutex_);
       query_revision = impl_->revision_;
     }
-    have_snapshot =
-        QueryRemote(*impl_, kind, name, std::string(), &remote);
+    have_snapshot = QueryRemote(*impl_, kind, name, backend, &remote);
   }
   {
     std::lock_guard<std::mutex> dispatch(impl_->dispatch_mutex_);
     {
       std::lock_guard<std::mutex> sub(impl_->sub_mutex_);
       id = impl_->next_watch_id_++;
-      impl_->watches_.push_back(WatchEntry{id, kind, name, std::move(cb)});
+      impl_->watches_.push_back(
+          WatchEntry{id, kind, name, backend, std::move(cb)});
     }
     // 查询失败时保留本地缓存：失败不代表端点不存在，等下一轮对账。
     if (have_snapshot) {
-      MergeSnapshotLocked(*impl_, kind, name, remote, query_revision);
+      MergeSnapshotLocked(*impl_, kind, name, backend, remote, query_revision);
     }
     {
       std::lock_guard<std::mutex> data(impl_->data_mutex_);
-      snapshot = SnapshotLocked(*impl_, kind, name);
+      snapshot = SnapshotLocked(*impl_, kind, name, backend);
     }
     if (id != 0 && !impl_->watches_.empty()) {
       WatchCallback initial;

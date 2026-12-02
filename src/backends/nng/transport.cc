@@ -419,6 +419,9 @@ class NngResponder final : public RpcResponder {
 
 class NngTransportFactory final : public IEndpointFactory {
  public:
+  // 与发现层 kDefaultBackend 同名：注册记录缺 backend 时由 Registry 填 "nng"，
+  // Core 侧过滤才能与旧版记录对上。
+  const char* BackendName() const override { return "nng"; }
   std::unique_ptr<Publisher> CreatePublisher() override {
     auto sock = std::make_unique<NngSocket>();
     if (nng_pub0_open(&sock->Socket()) != 0) return nullptr;
