@@ -27,6 +27,8 @@ using firefly::detail::EndpointRecordId;
 using firefly::detail::IEndpointFactory;
 using firefly::detail::IRegistry;
 using firefly::detail::Publisher;
+using firefly::detail::QueryResult;
+using firefly::detail::QueryStatus;
 using firefly::detail::RegistryEvent;
 using firefly::detail::RegistryKind;
 using firefly::detail::Subscriber;
@@ -270,17 +272,20 @@ class FakeRegistry final : public IRegistry {
     return true;
   }
 
-  std::vector<EndpointRecord> Query(
-      RegistryKind kind, const std::string& name,
-      const std::string& backend = std::string()) override {
+  QueryResult Query(RegistryKind kind, const std::string& name,
+                    const std::string& backend = std::string(),
+                    Deadline deadline = Deadline::max()) override {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return {QueryStatus::kTimeout, {}};
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     auto all = SnapshotLocked(kind, name);
-    if (backend.empty()) return all;
+    if (backend.empty()) return {QueryStatus::kOk, std::move(all)};
     std::vector<EndpointRecord> out;
     for (const auto& rec : all) {
       if (rec.backend == backend) out.push_back(rec);
     }
-    return out;
+    return {QueryStatus::kOk, std::move(out)};
   }
 
   bool Has(RegistryKind kind, const std::string& name,

@@ -9,8 +9,11 @@
 //   escaped-name —— 广播字段必须能承载含 '|' 与 '\' 的通道名（公开名称校验
 //                 只拒绝控制字符与空格）。旧实现直接按 '|' 切分，这种名称
 //                 会字段错位、std::stoull 抛异常终止发现线程。
+//   query-budget —— 主实例收下请求但不回复时，带 deadline 的发现查询必须按
+//                 调用方预算返回 kTimeout，不得等到发现层默认的 500ms，也
+//                 不得折叠成"查到了空集合"。
 //
-// 用法：follower_reconcile_test [delete|query-fail|escaped-name]
+// 用法：follower_reconcile_test [delete|query-fail|escaped-name|query-budget]
 #include "backends/nng/registry.h"
 
 #include <atomic>
@@ -31,13 +34,14 @@
 using namespace std::chrono_literals;
 using firefly::detail::EndpointRecord;
 using firefly::detail::BindTcpLoopbackPort;
+using firefly::detail::QueryStatus;
 using firefly::discovery::Kind;
 using firefly::discovery::Registry;
 
 namespace {
 
-// 假主实例：绑定 REP/PUB 两个地址，只实现 QLIST；silent 时连请求都不取，
-// 让 Follower 的查询超时失效，模拟"主实例不可达"。
+// 假主实例：绑定 REP/PUB 两个地址，只实现 QLIST；silent 时收下请求但不回复，
+// 让 Follower 的查询按自己的预算超时，模拟"主实例无响应"。
 class FakePrimary {
  public:
   ~FakePrimary() { Stop(); }
@@ -86,20 +90,20 @@ class FakePrimary {
  private:
   void Serve() {
     while (running_.load()) {
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (silent_) {
-          // 不取请求即不回复；REQ 侧超时退化为查询失败。
-          std::this_thread::sleep_for(50ms);
-          continue;
-        }
-      }
       void* data = nullptr;
       std::size_t size = 0;
       int r = nng_recv(rep_, &data, &size, NNG_FLAG_ALLOC);
       if (r != 0) continue;  // 超时或对端已断开
       const std::string req(static_cast<char*>(data), size);
       nng_free(data, size);
+      bool silent = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        silent = silent_;
+      }
+      // 静默：请求已被收下但不回复，REQ 侧只能按自己的预算超时。这里不再
+      // "不取请求"，避免与已阻塞的 nng_recv 竞态导致漏应答。
+      if (silent) continue;
       Send(Respond(req));
     }
   }
@@ -238,7 +242,23 @@ int main(int argc, char** argv) {
     return 4;
   }
 
-  if (mode == "delete") {
+  if (mode == "query-budget") {
+    // 主实例静默：REQ 侧按调用方预算超时。旧实现用固定 500ms 且把超时当作
+    // "查询失败/空结果"，Client 会误报 kServiceNotFound。
+    primary.SetSilent(true);
+    const auto budget_started = std::chrono::steady_clock::now();
+    const auto result =
+        reg.Query(Kind::kWriter, watch_name, std::string(),
+                  std::chrono::steady_clock::now() + 200ms);
+    const auto budget_elapsed =
+        std::chrono::steady_clock::now() - budget_started;
+    if (result.status != QueryStatus::kTimeout) return 16;
+    // 后台对账可能正持有 REQ 锁（它自己用 500ms 默认超时），因此上界留出
+    // 一轮查询的余量，但仍必须明显小于"每步各等 500ms"的旧行为。
+    if (budget_elapsed > 2s) return 17;
+    // 超时不是权威空快照：本地缓存必须还在。
+    if (probe.Size() != 1) return 18;
+  } else if (mode == "delete") {
     // 端点已注销、删除广播丢失：主实例的权威快照为空。
     primary.SetRecords({});
     // 对账周期 3 秒；留出查询开销余量。

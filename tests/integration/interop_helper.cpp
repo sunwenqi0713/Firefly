@@ -66,7 +66,10 @@ EndpointRecordId RegisterLegacy(IRegistry* reg, RegistryKind kind,
 std::vector<std::string> ListAddresses(IRegistry* reg, RegistryKind kind,
                                        const std::string& name) {
   std::vector<std::string> out;
-  for (const auto& rec : reg->Query(kind, name)) {
+  // 互操作用例只关心记录内容，用默认预算（不传 deadline）。
+  const auto result = reg->Query(kind, name);
+  if (result.status != firefly::detail::QueryStatus::kOk) return out;
+  for (const auto& rec : result.records) {
     if (!rec.address.empty()) out.push_back(rec.address);
   }
   return out;
@@ -397,8 +400,10 @@ int NewRegPrimary() {
                       15s)) {
     return 89;
   }
-  auto records = reg->Query(RegistryKind::kWriter, kLegacyRegName);
-  if (records.size() != 1 || records.front().address != kLegacyRegAddress) {
+  const auto result = reg->Query(RegistryKind::kWriter, kLegacyRegName);
+  if (result.status != firefly::detail::QueryStatus::kOk ||
+      result.records.size() != 1 ||
+      result.records.front().address != kLegacyRegAddress) {
     return 90;
   }
   const auto deadline = std::chrono::steady_clock::now() + 15s;
@@ -498,11 +503,13 @@ int NewRegFollower() {
   rec.address = "new://writer";
   const auto id = reg->Register(rec);  // 旧主实例占端口，本进程成为 Follower
   if (id == 0) return 96;
-  auto found = reg->Query(RegistryKind::kWriter, kLegacyRegName);
+  const auto queried = reg->Query(RegistryKind::kWriter, kLegacyRegName);
+  if (queried.status != firefly::detail::QueryStatus::kOk) return 97;
+  const auto& found = queried.records;
   if (std::find_if(found.begin(), found.end(), [](const EndpointRecord& r) {
         return r.address == "new://writer";
       }) == found.end()) {
-    return 97;
+    return 98;
   }
   // Watch 的初始快照必须包含旧主实例在本进程启动前登记的服务：这正是
   // 旧版 LIST 回退 + Follower 主动对账要覆盖的场景。

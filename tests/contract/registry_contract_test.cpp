@@ -25,11 +25,14 @@ using namespace std::chrono_literals;
 using firefly::CallbackResult;
 using firefly::ErrorCode;
 using firefly::WriteStatus;
+using firefly::detail::Deadline;
 using firefly::detail::DefaultRegistry;
 using firefly::detail::EndpointRecord;
 using firefly::detail::IEndpointFactory;
 using firefly::detail::IRegistry;
 using firefly::detail::Publisher;
+using firefly::detail::QueryResult;
+using firefly::detail::QueryStatus;
 using firefly::detail::RegistryKind;
 using firefly::detail::RpcRequester;
 using firefly::detail::RpcResponder;
@@ -51,6 +54,15 @@ bool WaitUntil(Predicate pred, std::chrono::milliseconds limit) {
     std::this_thread::yield();
   }
   return true;
+}
+
+// Query 现在是「三态 + 记录集」。本文件断言的是记录模型本身，因此只取记录；
+// 超时/不可达与"空快照"的区分由 rpc_timing_test 的 G3 用例覆盖。
+std::vector<EndpointRecord> Records(RegistryKind kind, const std::string& name,
+                                    const std::string& backend = std::string()) {
+  const auto result = DefaultRegistry()->Query(kind, name, backend);
+  if (result.status != QueryStatus::kOk) return {};
+  return result.records;
 }
 
 #if FIREFLY_WITH_NNG
@@ -126,8 +138,7 @@ int TestTwoReadersIsolatedDeletion() {
 
     if (int e = Check(WaitUntil(
                           [&] {
-                            return DefaultRegistry()
-                                       ->Query(RegistryKind::kReader, channel)
+                            return Records(RegistryKind::kReader, channel)
                                        .size() == 2;
                           },
                           3s),
@@ -137,7 +148,7 @@ int TestTwoReadersIsolatedDeletion() {
     if (!node_a->DeleteReader(channel)) return 5;
     if (node_a->GetReader<Chatter>(channel) != nullptr) return 6;
     if (node_b->GetReader<Chatter>(channel) == nullptr) return 7;
-    if (DefaultRegistry()->Query(RegistryKind::kReader, channel).size() != 1) {
+    if (Records(RegistryKind::kReader, channel).size() != 1) {
       return 8;
     }
 
@@ -171,8 +182,7 @@ int TestWriterAddedAfterReaderStarts() {
     if (!reader) return 21;
     if (int e = Check(WaitUntil(
                           [&] {
-                            return !DefaultRegistry()
-                                        ->Query(RegistryKind::kReader, channel)
+                            return !Records(RegistryKind::kReader, channel)
                                         .empty();
                           },
                           3s),
@@ -201,18 +211,18 @@ int TestClearAndReinitNoStaleRecords() {
     auto node = firefly::CreateNode("stale_node").value;
     auto writer = node->CreateWriter<Chatter>(channel).value;
     if (!writer) return 31;
-    if (DefaultRegistry()->Query(RegistryKind::kWriter, channel).empty()) {
+    if (Records(RegistryKind::kWriter, channel).empty()) {
       return 32;
     }
   }
   firefly::Clear();
   // Query 会惰性重启发现中心；重启后必须看不到旧记录。
-  if (!DefaultRegistry()->Query(RegistryKind::kWriter, channel).empty()) {
+  if (!Records(RegistryKind::kWriter, channel).empty()) {
     return 33;
   }
   firefly::Clear();
   if (!StartCase("clear_reinit_2")) return 34;
-  if (!DefaultRegistry()->Query(RegistryKind::kWriter, channel).empty()) {
+  if (!Records(RegistryKind::kWriter, channel).empty()) {
     return 35;
   }
   firefly::Clear();
@@ -234,12 +244,12 @@ int TestMultiRecordAndBackendFilter() {
   const auto id_a = reg->Register(a);
   const auto id_b = reg->Register(b);
   if (id_a == 0 || id_b == 0 || id_a == id_b) return 41;
-  if (reg->Query(RegistryKind::kService, a.name).size() != 2) return 42;
-  if (reg->Query(RegistryKind::kService, a.name, "nng").size() != 1) return 43;
-  if (reg->Query(RegistryKind::kService, a.name, "fake").size() != 1) return 44;
+  if (Records(RegistryKind::kService, a.name).size() != 2) return 42;
+  if (Records(RegistryKind::kService, a.name, "nng").size() != 1) return 43;
+  if (Records(RegistryKind::kService, a.name, "fake").size() != 1) return 44;
   reg->Unregister(id_a);
-  if (reg->Query(RegistryKind::kService, a.name, "nng").size() != 0) return 45;
-  if (reg->Query(RegistryKind::kService, a.name, "fake").size() != 1) return 46;
+  if (Records(RegistryKind::kService, a.name, "nng").size() != 0) return 45;
+  if (Records(RegistryKind::kService, a.name, "fake").size() != 1) return 46;
   reg->Unregister(id_b);
   firefly::Clear();
   return 0;
@@ -252,9 +262,9 @@ struct FailRegistry final : IRegistry {
     return 0;
   }
   bool Unregister(firefly::detail::EndpointRecordId) override { return true; }
-  std::vector<EndpointRecord> Query(RegistryKind, const std::string&,
-                                    const std::string&) override {
-    return {};
+  QueryResult Query(RegistryKind, const std::string&, const std::string&,
+                    Deadline) override {
+    return {QueryStatus::kOk, {}};
   }
   bool Has(RegistryKind, const std::string&, const std::string&) override {
     return false;

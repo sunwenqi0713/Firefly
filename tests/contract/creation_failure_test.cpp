@@ -126,9 +126,9 @@ class FailingRegistry final : public IRegistry {
     std::lock_guard<std::mutex> lock(mutex_);
     return table_.erase(id) != 0;
   }
-  std::vector<EndpointRecord> Query(RegistryKind, const std::string&,
-                                    const std::string&) override {
-    return {};
+  QueryResult Query(RegistryKind, const std::string&, const std::string&,
+                    Deadline) override {
+    return {QueryStatus::kOk, {}};
   }
   bool Has(RegistryKind, const std::string&, const std::string&) override {
     return false;

@@ -55,15 +55,16 @@ void TestRegistryFiltering() {
   Expect(native != 0 && foreign != 0, "register both backends");
   Expect(native != foreign, "records keep distinct ids");
 
-  const auto only_native = reg->Query(RegistryKind::kService, kName, "native");
+  const auto only_native =
+      reg->Query(RegistryKind::kService, kName, "native").records;
   Expect(only_native.size() == 1 && only_native[0].backend == "native",
          "query keeps only matching backend");
   const auto only_foreign =
-      reg->Query(RegistryKind::kService, kName, "foreign");
+      reg->Query(RegistryKind::kService, kName, "foreign").records;
   Expect(only_foreign.size() == 1 &&
              only_foreign[0].address == "tcp://127.0.0.1:2",
          "query selects the foreign record by backend");
-  const auto all = reg->Query(RegistryKind::kService, kName);
+  const auto all = reg->Query(RegistryKind::kService, kName).records;
   Expect(all.size() == 2, "empty backend means no filter");
 
   Expect(reg->Has(RegistryKind::kService, kName, "native"), "has native");
@@ -103,7 +104,7 @@ void TestRegistryFiltering() {
   reg->Unregister(foreign2);
   reg->Unregister(foreign);
   reg->Unregister(native);
-  Expect(reg->Query(RegistryKind::kService, kName).empty(),
+  Expect(reg->Query(RegistryKind::kService, kName).records.empty(),
          "records removed after unregister");
 }
 

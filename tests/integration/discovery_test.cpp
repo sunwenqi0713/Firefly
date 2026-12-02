@@ -32,7 +32,7 @@ int main() {
   if (id1 == 0 || id2 == 0 || id1 == id2) return 2;
   if (!reg.Has(Kind::kWriter, "chatter")) return 3;
   if (reg.Has(Kind::kReader, "chatter")) return 4;
-  if (reg.Query(Kind::kWriter, "chatter").size() != 2) return 5;
+  if (reg.Query(Kind::kWriter, "chatter").records.size() != 2) return 5;
 
   std::promise<std::size_t> initial;
   std::promise<std::size_t> updated;
@@ -59,7 +59,7 @@ int main() {
   if (updated_future.get() != 3) return 11;
 
   if (!reg.Unregister(id3)) return 12;
-  if (reg.Query(Kind::kWriter, "chatter").size() != 2) return 13;
+  if (reg.Query(Kind::kWriter, "chatter").records.size() != 2) return 13;
   if (!reg.Unregister(id3)) return 14;  // 重复注销 no-op
   reg.Unwatch(watch);
 
@@ -67,7 +67,7 @@ int main() {
   reg.Clear();
   if (!reg.Unregister(id1)) return 15;
   if (!reg.Start()) return 16;
-  if (!reg.Query(Kind::kWriter, "chatter").empty()) return 17;
+  if (!reg.Query(Kind::kWriter, "chatter").records.empty()) return 17;
   reg.Stop();
   return 0;
 }

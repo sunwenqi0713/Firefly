@@ -321,6 +321,9 @@ if(FIREFLY_WITH_NNG)
   # P1 回归：广播字段转义（名称含 '|' 与 '\' 时不得切错位、不得让发现线程抛异常）。
   add_test(NAME follower_reconcile_escaped_name
            COMMAND firefly_follower_reconcile_test escaped-name)
+  # G3 回归：发现查询按调用方 deadline 超时，不等到发现层默认的 500ms。
+  add_test(NAME follower_query_budget
+           COMMAND firefly_follower_reconcile_test query-budget)
 endif()
 
 # 共享后端契约：同一测试源分别用内存与 NNG 显式后端各跑一遍。

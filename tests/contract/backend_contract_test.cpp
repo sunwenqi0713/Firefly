@@ -338,14 +338,18 @@ int TestIndependentRegistration(const std::string& backend,
   if (!reader_a || !reader_b) return 201;
   auto reg = ctx->registry;
   if (!WaitUntil(
-          [&] { return reg->Query(RegistryKind::kReader, channel).size() == 2; },
+          [&] {
+            return reg->Query(RegistryKind::kReader, channel).records.size() == 2;
+          },
           3s)) {
     return 202;
   }
   if (!node_a->DeleteReader(channel)) return 203;
   if (node_a->GetReader<Chatter>(channel) != nullptr) return 204;
   if (node_b->GetReader<Chatter>(channel) == nullptr) return 205;
-  if (reg->Query(RegistryKind::kReader, channel).size() != 1) return 206;
+  if (reg->Query(RegistryKind::kReader, channel).records.size() != 1) {
+    return 206;
+  }
   return 0;
 }
 

@@ -6,6 +6,10 @@
 //                                    截止时间兑现 kTimeout，且未触碰传输
 //   cancel_before_commit_no_send     发现期间取消获胜 → 后端发送次数为 0
 //   shutdown_releases_inflight       关停唤醒在途 I/O，每条请求只兑现一次
+//   discovery_timeout_settles_budget 发现查询吃满预算 → kTimeout，且未触碰传输
+//   connect_timeout_maps_to_timeout  提交后建连/收发超时 → kTimeout
+//   unavailable_maps_to_transport    注册中心不可达 → kTransport
+//   empty_snapshot_is_service_not_found 空快照 → kServiceNotFound
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -34,6 +38,8 @@ using firefly::detail::IRegistry;
 using firefly::detail::InjectionContext;
 using firefly::detail::OnSettledFunc;
 using firefly::detail::Publisher;
+using firefly::detail::QueryResult;
+using firefly::detail::QueryStatus;
 using firefly::detail::RegistryKind;
 using firefly::detail::RpcRequester;
 using firefly::detail::RpcResponder;
@@ -61,6 +67,18 @@ class BlockingRegistry final : public IRegistry {
     cv_.notify_all();
   }
 
+  // 查询成功但结果为空：模拟"服务确实不存在"。
+  void MakeEmpty() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    empty_ = true;
+  }
+
+  // 查询失败：模拟注册中心不可达。
+  void MakeUnavailable() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    unavailable_ = true;
+  }
+
   int Queries() const { return queries_.load(); }
 
   bool WaitQueries(int expected, std::chrono::milliseconds limit) {
@@ -75,11 +93,21 @@ class BlockingRegistry final : public IRegistry {
   EndpointRecordId Register(const EndpointRecord&) override { return 1; }
   bool Unregister(EndpointRecordId) override { return true; }
 
-  std::vector<EndpointRecord> Query(RegistryKind kind, const std::string& name,
-                                    const std::string&) override {
+  QueryResult Query(RegistryKind kind, const std::string& name,
+                    const std::string&, Deadline deadline) override {
     std::unique_lock<std::mutex> lock(mutex_);
     queries_.fetch_add(1);
-    if (blocked_) cv_.wait(lock, [this] { return !blocked_; });
+    if (blocked_) {
+      if (deadline == Deadline::max()) {
+        cv_.wait(lock, [this] { return !blocked_; });
+      } else if (!cv_.wait_until(lock, deadline,
+                                 [this] { return !blocked_; })) {
+        // 预算耗尽：发现阶段必须就此返回，不能等注册中心自己的超时。
+        return {QueryStatus::kTimeout, {}};
+      }
+    }
+    if (unavailable_) return {QueryStatus::kUnavailable, {}};
+    if (empty_) return {QueryStatus::kOk, {}};
     EndpointRecord rec;
     rec.id = 1;
     rec.kind = kind;
@@ -91,7 +119,7 @@ class BlockingRegistry final : public IRegistry {
     rec.backend = "memory";
 #endif
     rec.address = "fake://service";
-    return {rec};
+    return {QueryStatus::kOk, {rec}};
   }
 
   bool Has(RegistryKind, const std::string&, const std::string&) override {
@@ -107,20 +135,22 @@ class BlockingRegistry final : public IRegistry {
  private:
   mutable std::mutex mutex_;
   std::condition_variable cv_;
-  bool blocked_ = false;  // 受 mutex_ 保护
+  bool blocked_ = false;      // 受 mutex_ 保护
+  bool empty_ = false;        // 受 mutex_ 保护
+  bool unavailable_ = false;  // 受 mutex_ 保护
   std::atomic<int> queries_{0};
 };
 
 // 计数 Requester：记录进入 Exchange 的次数，用来断言"发送为零"。
 class CountingRequester final : public RpcRequester {
  public:
-  enum class Mode { kImmediate, kBlockUntilClosed };
+  enum class Mode { kImmediate, kBlockUntilClosed, kBlockUntilDeadline };
 
   explicit CountingRequester(Mode mode) : mode_(mode) {}
   ~CountingRequester() override { Close(); }
 
   TransferStatus Exchange(const std::string&, const std::string& request,
-                          Deadline, std::string* response) override {
+                          Deadline deadline, std::string* response) override {
     sends_.fetch_add(1);
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -130,6 +160,13 @@ class CountingRequester final : public RpcRequester {
     if (mode_ == Mode::kBlockUntilClosed) {
       std::unique_lock<std::mutex> lock(mutex_);
       cv_.wait(lock, [this] { return closed_; });
+      return TransferStatus::kClosed;
+    }
+    if (mode_ == Mode::kBlockUntilDeadline) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (!cv_.wait_until(lock, deadline, [this] { return closed_; })) {
+        return TransferStatus::kTimeout;
+      }
       return TransferStatus::kClosed;
     }
     // 回包载荷回填请求字节，便于断言拿到的不是别人的响应。
@@ -346,6 +383,119 @@ int TestShutdownReleasesInflight() {
   return 0;
 }
 
+// 发现阶段自身超时：查询吃满预算后必须就地兑现 kTimeout，不再等注册中心
+// 自己更长的超时，也不触碰传输层。
+int TestDiscoveryTimeoutSettlesBudget() {
+  auto registry = std::make_shared<BlockingRegistry>();
+  auto requester =
+      std::make_unique<CountingRequester>(CountingRequester::Mode::kImmediate);
+  CountingRequester* counter = requester.get();
+  auto core = firefly::detail::CreateClientCore(
+      "timing_node", "timing_svc", MakeContext(registry, std::move(requester)));
+  if (!core) return 60;
+
+  registry->Block();
+  Probe probe;
+  const auto started = std::chrono::steady_clock::now();
+  const auto id = firefly::detail::ClientAsyncSendBytes(
+      core.value.get(), "req", 150ms, probe.Callback());
+  if (int e = Check(id != 0, 61)) return e;
+  if (int e = Check(registry->WaitQueries(1, 2s), 62)) return e;
+
+  if (int e = Check(probe.Wait(1s), 63)) return e;
+  if (int e = Check(probe.Code() == ErrorCode::kTimeout, 64)) return e;
+  const auto waited = std::chrono::steady_clock::now() - started;
+  // 预算是 150ms，不能拖到 Registry 自己的超时（秒级）。
+  if (int e = Check(waited < 600ms, 65)) return e;
+  // 发现阶段未通过，服务端执行次数为 0。
+  if (int e = Check(counter->sends() == 0, 66)) return e;
+  if (int e = Check(probe.Settles() == 1, 67)) return e;
+
+  registry->Release();  // 放行卡住的查询，确认之后也不会补发
+  std::this_thread::sleep_for(100ms);
+  if (int e = Check(counter->sends() == 0, 68)) return e;
+  if (int e = Check(!probe.DoubleSettled(), 69)) return e;
+
+  firefly::detail::ClientShutdownCore(core.value.get());
+  return 0;
+}
+
+// 发现成功后卡在建连/发送：适配器按同一绝对预算返回 kTimeout，交给 Core
+// 原样映射，不折叠成其它错误码。
+int TestConnectTimeoutMapsToTimeout() {
+  auto registry = std::make_shared<BlockingRegistry>();
+  auto requester = std::make_unique<CountingRequester>(
+      CountingRequester::Mode::kBlockUntilDeadline);
+  CountingRequester* counter = requester.get();
+  auto core = firefly::detail::CreateClientCore(
+      "timing_node", "timing_svc", MakeContext(registry, std::move(requester)));
+  if (!core) return 70;
+
+  Probe probe;
+  const auto started = std::chrono::steady_clock::now();
+  const auto id = firefly::detail::ClientAsyncSendBytes(
+      core.value.get(), "req", 200ms, probe.Callback());
+  if (int e = Check(id != 0, 71)) return e;
+  if (int e = Check(counter->WaitEntered(2s), 72)) return e;  // 已过提交点
+  if (int e = Check(counter->sends() == 1, 73)) return e;
+
+  if (int e = Check(probe.Wait(2s), 74)) return e;
+  if (int e = Check(probe.Code() == ErrorCode::kTimeout, 75)) return e;
+  const auto waited = std::chrono::steady_clock::now() - started;
+  if (int e = Check(waited < 1s, 76)) return e;
+  if (int e = Check(probe.Settles() == 1, 77)) return e;
+  if (int e = Check(!probe.DoubleSettled(), 78)) return e;
+
+  firefly::detail::ClientShutdownCore(core.value.get());
+  return 0;
+}
+
+// 注册中心不可达（查询失败）与"服务确实不存在"必须可区分：前者 kTransport，
+// 后者 kServiceNotFound，两者都不该被报成超时。
+int TestUnavailableMapsToTransport() {
+  auto registry = std::make_shared<BlockingRegistry>();
+  auto requester =
+      std::make_unique<CountingRequester>(CountingRequester::Mode::kImmediate);
+  CountingRequester* counter = requester.get();
+  auto core = firefly::detail::CreateClientCore(
+      "timing_node", "timing_svc", MakeContext(registry, std::move(requester)));
+  if (!core) return 80;
+
+  registry->MakeUnavailable();
+  Probe probe;
+  const auto id = firefly::detail::ClientAsyncSendBytes(
+      core.value.get(), "req", 2s, probe.Callback());
+  if (int e = Check(id != 0, 81)) return e;
+  if (int e = Check(probe.Wait(2s), 82)) return e;
+  if (int e = Check(probe.Code() == ErrorCode::kTransport, 83)) return e;
+  if (int e = Check(counter->sends() == 0, 84)) return e;
+
+  firefly::detail::ClientShutdownCore(core.value.get());
+  return 0;
+}
+
+int TestEmptySnapshotIsServiceNotFound() {
+  auto registry = std::make_shared<BlockingRegistry>();
+  auto requester =
+      std::make_unique<CountingRequester>(CountingRequester::Mode::kImmediate);
+  CountingRequester* counter = requester.get();
+  auto core = firefly::detail::CreateClientCore(
+      "timing_node", "timing_svc", MakeContext(registry, std::move(requester)));
+  if (!core) return 90;
+
+  registry->MakeEmpty();
+  Probe probe;
+  const auto id = firefly::detail::ClientAsyncSendBytes(
+      core.value.get(), "req", 2s, probe.Callback());
+  if (int e = Check(id != 0, 91)) return e;
+  if (int e = Check(probe.Wait(2s), 92)) return e;
+  if (int e = Check(probe.Code() == ErrorCode::kServiceNotFound, 93)) return e;
+  if (int e = Check(counter->sends() == 0, 94)) return e;
+
+  firefly::detail::ClientShutdownCore(core.value.get());
+  return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -356,6 +506,11 @@ int main() {
       {"queued_deadline_settles_on_time", TestQueuedDeadlineSettlesOnTime},
       {"cancel_before_commit_no_send", TestCancelBeforeCommitNoSend},
       {"shutdown_releases_inflight", TestShutdownReleasesInflight},
+      {"discovery_timeout_settles_budget", TestDiscoveryTimeoutSettlesBudget},
+      {"connect_timeout_maps_to_timeout", TestConnectTimeoutMapsToTimeout},
+      {"unavailable_maps_to_transport", TestUnavailableMapsToTransport},
+      {"empty_snapshot_is_service_not_found",
+       TestEmptySnapshotIsServiceNotFound},
   };
   for (auto& c : cases) {
     if (int e = c.fn()) {

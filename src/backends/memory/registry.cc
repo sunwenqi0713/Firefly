@@ -1,6 +1,7 @@
 #include "core/backend_access.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -99,10 +100,17 @@ class MemoryRegistry final : public IRegistry {
     return true;
   }
 
-  std::vector<EndpointRecord> Query(RegistryKind kind, const std::string& name,
-                                    const std::string& backend) override {
+  QueryResult Query(RegistryKind kind, const std::string& name,
+                    const std::string& backend, Deadline deadline) override {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return {QueryStatus::kTimeout, {}};
+    }
     std::lock_guard<std::mutex> data(data_mutex_);
-    return ViewFor(SnapshotLocked(kind, name), backend);
+    // 取锁等待也可能吞掉预算：拿到锁后按同一 deadline 复核一次。
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return {QueryStatus::kTimeout, {}};
+    }
+    return {QueryStatus::kOk, ViewFor(SnapshotLocked(kind, name), backend)};
   }
 
   bool Has(RegistryKind kind, const std::string& name,

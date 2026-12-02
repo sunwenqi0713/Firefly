@@ -30,11 +30,14 @@ namespace discovery {
 // 兼容别名：Kind/Event 的定义已上提到 core/registry.h。
 using Kind = firefly::detail::RegistryKind;
 using Event = firefly::detail::RegistryEvent;
+using firefly::detail::Deadline;
 using firefly::detail::EndpointId;
 using firefly::detail::EndpointRecord;
 using firefly::detail::EndpointRecordId;
 using firefly::detail::IRegistry;
 using firefly::detail::MakeEndpointId;
+using firefly::detail::QueryResult;
+using firefly::detail::QueryStatus;
 using firefly::detail::RegistryKind;
 using firefly::detail::WatchCallback;
 
@@ -66,9 +69,9 @@ class Registry final : public IRegistry {
   // IRegistry 记录模型
   EndpointRecordId Register(const EndpointRecord& record) override;
   bool Unregister(EndpointRecordId id) override;
-  std::vector<EndpointRecord> Query(
-      RegistryKind kind, const std::string& name,
-      const std::string& backend = std::string()) override;
+  QueryResult Query(RegistryKind kind, const std::string& name,
+                    const std::string& backend = std::string(),
+                    Deadline deadline = Deadline::max()) override;
   bool Has(RegistryKind kind, const std::string& name,
            const std::string& backend = std::string()) override;
   int Watch(RegistryKind kind, const std::string& name,

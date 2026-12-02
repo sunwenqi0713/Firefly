@@ -21,10 +21,10 @@ class NngRegistry final : public IRegistry {
   bool Unregister(EndpointRecordId id) override {
     return discovery::Registry::instance().Unregister(id);
   }
-  std::vector<EndpointRecord> Query(
-      RegistryKind kind, const std::string& name,
-      const std::string& backend = std::string()) override {
-    return discovery::Registry::instance().Query(kind, name, backend);
+  QueryResult Query(RegistryKind kind, const std::string& name,
+                    const std::string& backend = std::string(),
+                    Deadline deadline = Deadline::max()) override {
+    return discovery::Registry::instance().Query(kind, name, backend, deadline);
   }
   bool Has(RegistryKind kind, const std::string& name,
            const std::string& backend) override {

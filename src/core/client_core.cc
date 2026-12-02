@@ -129,21 +129,28 @@ struct ClientCore final : ClientHandle {
   }
 
   // 阶段一：预算检查与服务发现。不触碰传输，因此这一阶段获胜的取消必然
-  // 让服务端执行次数为 0。发现查询本身不接收 deadline（见 known-gaps G3），
-  // 但返回后立刻重算预算：一旦过期就不再提交发送。
+  // 让服务端执行次数为 0。发现查询接收同一条绝对 deadline（G3）：到期报
+  // kTimeout，注册中心不可达报 kTransport，两者都不折叠成"没有服务"。
   ErrorCode ResolveTarget(const QueuedCall& call, std::string* address) {
     if (shutdown_requested_.load(std::memory_order_acquire)) {
       return ErrorCode::kNotReady;
     }
     if (RemainingMs(call.deadline) <= 0) return ErrorCode::kTimeout;
-    auto records =
-        registry->Query(RegistryKind::kService, service_name, backend_);
+    const QueryResult result = registry->Query(
+        RegistryKind::kService, service_name, backend_, call.deadline);
     if (shutdown_requested_.load(std::memory_order_acquire)) {
       return ErrorCode::kNotReady;
     }
-    if (RemainingMs(call.deadline) <= 0) return ErrorCode::kTimeout;
-    if (records.empty()) return ErrorCode::kServiceNotFound;
-    *address = records.front().address;
+    switch (result.status) {
+      case QueryStatus::kTimeout:
+        return ErrorCode::kTimeout;
+      case QueryStatus::kUnavailable:
+        return ErrorCode::kTransport;
+      case QueryStatus::kOk:
+        break;
+    }
+    if (result.records.empty()) return ErrorCode::kServiceNotFound;
+    *address = result.records.front().address;
     return ErrorCode::kOk;
   }
 

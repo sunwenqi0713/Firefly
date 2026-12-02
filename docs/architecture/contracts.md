@@ -98,10 +98,13 @@ stateDiagram-v2
 | 提交点处预算已耗尽 | `kTimeout` | 该请求跳过传输 |
 | 进入 `kSending` 后取消 | future 以 `kCancelled` 兑现，迟到结果被丢弃 | 服务端可能已执行。提交点已越过，本地不再阻止发送 |
 | `Exchange` 等待响应超时或连接失配 | `kTimeout` 或映射后的传输错误 | 远端执行结果可能未知。NNG 在失配后重建请求 socket；内存后端用每请求响应对象隔离结果 |
-| 当前服务无记录或队列已满 | `kServiceNotFound` 或 `kQueueFull` | 请求未提交到服务端 |
+| 发现查询在预算内未返回 | `kTimeout` | 该请求跳过传输 |
+| 发现层不可达或响应无法解析 | `kTransport` | 该请求跳过传输 |
+| 当前服务无记录 | `kServiceNotFound` | 该请求跳过传输 |
+| 队列已满 | `kQueueFull` | 该请求被拒绝 |
 | 收到合法响应 | 成功值或响应携带的业务错误码 | 只兑现当前请求一次。帧格式或解码失败返回 `kSerialization` |
 
-**时间边界。** `CommitSend` 是唯一提交点：之前的取消保证服务端 0 次执行；之后只能结束本地等待，远端结果未知。排队到期不依赖执行者进度，因此传入的 timeout 就是调用方的等待上限。发现查询本身不接收 deadline（`IRegistry::Query` 无时间参数），一次调用最长可阻塞到发现层自身超时后再被判过期，这是 G3 的剩余部分。后端接入须保留响应关联与绝对预算传递。有副作用的请求应使用幂等键或明确的重试策略。
+**时间边界。** `CommitSend` 是唯一提交点：之前的取消保证服务端 0 次执行；之后只能结束本地等待，远端结果未知。排队到期不依赖执行者进度，因此传入的 timeout 就是调用方的等待上限。发现查询接收与建连、发送、接收**同一条绝对 deadline**（`IRegistry::Query(kind, name, backend, deadline)`），预算在发现阶段由其自行裁决，因此调用方的 timeout 同时也是发现阶段的硬上限；发现查询不返回、注册中心不可达、服务确实不存在这三种结果分别映射到 `kTimeout`、`kTransport`、`kServiceNotFound`，不得互相折叠。后端接入须保留响应关联与绝对预算传递。有副作用的请求应使用幂等键或明确的重试策略。
 
 **关停。** `Client::Shutdown()` 先以 `kCancelled` 兑现全部排队与在途请求（每条只兑现一次），再关闭适配器唤醒仍在 `Exchange` 里的 I/O，最后等待执行者退出；不等待在途请求自然到期。
 
@@ -115,6 +118,7 @@ stateDiagram-v2
 
 - 同一发现键的快照与增量应在有序派发域交付。查询开始后已观察到的更新或注销优先于旧快照。定期对账（3 秒）以主实例的权威快照**双向**对账：补上漏广播的新增，并移除远端已不存在的记录；只有「查询成功」才具权威性，查询失败（超时/不可达）保留本地记录等下一轮。
 - `Query()`、`Has()`、Watch 快照与就绪判定使用**同一** `backend` 规则：Core 以自己的数据面后端标识（`IEndpointFactory::BackendName()`）注册记录，并在查询、存在性判断与订阅时按同一标识过滤；空串表示不过滤。因此同名但后端不兼容的端点既不参与就绪判定，也不会被选为连接目标，而 `Watch` 只把本后端的地址交给 `UpdatePublishers`。旧记录缺 `backend` 时由 Registry 按自身默认后端补齐，同名后端的新版 Core 仍能看见旧版进程注册的端点。
+- `Query()` 返回三态结果：`kOk` 表示 `records` 是权威快照（可以为空），`kTimeout` 表示 deadline 之前没拿到结果，`kUnavailable` 表示注册中心不可达或响应无法解析。调用方必须区分「成功但没有记录」与「查询失败」；非主实例的远端查询按剩余预算设置 REQ 收发超时，不留用上一次的更短值。
 - `Clear()` 清理默认发现的记录与订阅，之后重新初始化可重启默认依赖。内存 Registry 可见范围限于进程内。数据端点绑定回环地址，发现 REP/PUB 地址由 `FIREFLY_DISCOVERY_REP_URL`、`FIREFLY_DISCOVERY_PUB_URL` 配置（后者只控制发现地址）。
 - Primary/Follower 角色在启动时确定。协议使用显式注册与注销，缺少进程租约回收与运行中 Primary 自动切换；部署时应把发现中心存续与端点存续视为独立状态。
 
@@ -157,7 +161,9 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 排队期间取消或到期，服务端执行次数为 0 | `concurrency_contract_test::rpc_queued_cancel_and_expiry`、`request_cancel_test` |
 | 每个请求只兑现一次；队列满以 `kQueueFull` 明确失败 | `concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`concurrency_contract_test::rpc_queue_full` |
 | Client 销毁或重建后，旧 `RequestHandle::Cancel()` 返回 false | `concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`request_cancel_test` |
-| 同步与异步共用有界队列与单 I/O 执行者；绝对 deadline 覆盖查询/连接/收发 | `concurrency_contract_test`、`backend_contract_test::absolute_deadline`、`rpc_timing_test::queued_deadline_settles_on_time` |
+| 同步与异步共用有界队列与单 I/O 执行者；绝对 deadline 覆盖发现/连接/收发 | `concurrency_contract_test`、`backend_contract_test::absolute_deadline`、`rpc_timing_test::queued_deadline_settles_on_time`、`rpc_timing_test::discovery_timeout_settles_budget` |
+| 发现阶段共用同一预算：查询超时 → `kTimeout`，不可达 → `kTransport`，空快照 → `kServiceNotFound`，三者都不提交发送 | `rpc_timing_test::discovery_timeout_settles_budget`、`rpc_timing_test::unavailable_maps_to_transport`、`rpc_timing_test::empty_snapshot_is_service_not_found`、`follower_query_budget`（真实 NNG 主实例不回复） |
+| 提交点之后建连/收发超时映射为 `kTimeout`，且只兑现一次 | `rpc_timing_test::connect_timeout_maps_to_timeout` |
 | 提交点之前的取消不产生任何后端发送 | `rpc_timing_test::cancel_before_commit_no_send`、`review_regression_test`、`backend_contract_test::cancelled_request` |
 | 关停唤醒在途 I/O，且每条请求只兑现一次 | `rpc_timing_test::shutdown_releases_inflight`、`concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`request_cancel_test` |
 | 超时后到达的响应不得污染下一条请求 | `backend_contract_test::late_response_isolation`、`response_matching` |
