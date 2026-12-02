@@ -30,7 +30,7 @@
 
 using namespace std::chrono_literals;
 using firefly::detail::EndpointRecord;
-using firefly::detail::ListenOnEphemeralPort;
+using firefly::detail::BindTcpLoopbackPort;
 using firefly::discovery::Kind;
 using firefly::discovery::Registry;
 
@@ -46,9 +46,9 @@ class FakePrimary {
     if (nng_rep0_open(&rep_) != 0) return false;
     nng_setopt_ms(rep_, NNG_OPT_RECVTIMEO, 200);
     nng_setopt_ms(rep_, NNG_OPT_SENDTIMEO, 200);
-    if (!ListenOnEphemeralPort(rep_, &rep_listener_, &rep_url_)) return false;
+    if (!BindTcpLoopbackPort(rep_, &rep_listener_, &rep_url_, nullptr)) return false;
     if (nng_pub0_open(&pub_) != 0) return false;
-    if (!ListenOnEphemeralPort(pub_, &pub_listener_, &pub_url_)) return false;
+    if (!BindTcpLoopbackPort(pub_, &pub_listener_, &pub_url_, nullptr)) return false;
     thread_ = std::thread(&FakePrimary::Serve, this);
     return true;
   }

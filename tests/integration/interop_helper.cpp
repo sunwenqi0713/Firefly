@@ -133,7 +133,7 @@ int LegacyPub() {
   if (nng_pub0_open(&sock) != 0) return 1;
   std::string url;
   nng_listener listener = NNG_LISTENER_INITIALIZER;
-  if (!firefly::detail::ListenOnEphemeralPort(sock, &listener, &url)) return 2;
+  if (!firefly::detail::BindTcpLoopbackPort(sock, &listener, &url, nullptr)) return 2;
   auto reg = Registry();
   const auto id = RegisterLegacy(reg.get(), RegistryKind::kWriter, kChannel, url);
   if (id == 0) return 3;
@@ -240,7 +240,7 @@ int LegacyRep() {
   if (nng_rep0_open(&sock) != 0) return 40;
   std::string url;
   nng_listener listener = NNG_LISTENER_INITIALIZER;
-  if (!firefly::detail::ListenOnEphemeralPort(sock, &listener, &url)) return 41;
+  if (!firefly::detail::BindTcpLoopbackPort(sock, &listener, &url, nullptr)) return 41;
   auto reg = Registry();
   const auto id = RegisterLegacy(reg.get(), RegistryKind::kService, kService, url);
   if (id == 0) return 42;

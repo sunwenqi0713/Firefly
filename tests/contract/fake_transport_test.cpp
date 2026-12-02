@@ -55,7 +55,7 @@ class FakePublisher final : public Publisher {
  public:
   explicit FakePublisher(std::shared_ptr<SharedBus> bus) : bus_(std::move(bus)) {}
 
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string*) override {
     if (!endpoint) return TransferStatus::kInvalidArgument;
     *endpoint = "fake://endpoint";
     return TransferStatus::kOk;
@@ -180,7 +180,7 @@ class FakeResponder final : public firefly::detail::RpcResponder {
  public:
   explicit FakeResponder(std::shared_ptr<SharedBus> bus) : bus_(std::move(bus)) {}
 
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string*) override {
     if (!endpoint) return TransferStatus::kInvalidArgument;
     *endpoint = "fake://rpc";
     return TransferStatus::kOk;

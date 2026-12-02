@@ -235,6 +235,10 @@ target_link_libraries(test_messages PUBLIC protobuf::libprotobuf)
 if(FIREFLY_WITH_NNG)
   add_firefly_test(firefly_discovery_test tests/integration/discovery_test.cpp)
   use_firefly_internal(firefly_discovery_test)
+  # 1.2 回归：数据端点由操作系统分配端口，发布地址必须可拨号。
+  add_firefly_test(firefly_port_allocation_test
+      tests/integration/port_allocation_test.cpp)
+  use_firefly_internal(firefly_port_allocation_test)
 endif()
 add_firefly_test(firefly_e2e_test tests/integration/e2e_test.cpp)
 add_firefly_test(firefly_reader_test tests/integration/reader_test.cpp)
@@ -364,7 +368,7 @@ set(FIREFLY_PORT_LOCK_TESTS
     stats_test fake_transport_test creation_failure_test clear_wait_test review_regression_test
     concurrency_contract_test registry_contract_test)
 if(FIREFLY_WITH_NNG)
-  list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test)
+  list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test)
 endif()
 set_tests_properties(${FIREFLY_PORT_LOCK_TESTS}
     PROPERTIES RESOURCE_LOCK firefly_registry_port)

@@ -127,6 +127,8 @@ stateDiagram-v2
 - 四角色的 `Close()` 都**幂等且可跨线程调用**：返回后任何阻塞 I/O 已被唤醒并以 `kClosed` 结束；此后新调用立即返回 `kClosed`。
 - 所有后端错误**必须收口**到 `TransferStatus`（`kOk/kTimeout/kClosed/kWouldBlock/kIoError/kInvalidArgument`）。后端专有错误码（如 `NNG_EAGAIN`）不得跨过适配器边界。
 - 载荷是**字节串**：Pub/Sub 为序列化后的 protobuf，RPC 为 `FFRP` 帧。适配器不解析业务内容，也不解析响应帧里的业务 `ErrorCode`。
+- `Bind` 由后端选择本地监听地址：NNG 绑定 `tcp://127.0.0.1:0`，回读监听器的实际端口，再以 `tcp://127.0.0.1:PORT` 写回。回读不可解析时**先关闭监听器**再失败，不得把 `:0` 或未解析串交给发现层。地址格式仍是「不透明串」，发布/查询/拨号契约不变。
+- `Bind` 失败时通过 `error` 出参给出具体后端错误（含传输错误码），Core 把它拼进 `Result::message`；成功时不得改写 `error`。
 
 ## 8. 错误映射
 
@@ -174,6 +176,8 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 公共头不泄漏后端实现；Core 不含 NNG 符号 | `no_leak_check`（`tools/check_no_leak.py`）、`header_check` |
 | 消费方只能包含 `include/` 下的公共头，`src/` 不进入 INTERFACE include | 配置期 `firefly_assert_public_includes()`；`header_check` 与示例仅用公共 include 编译 |
 | 旧版进程与新版进程双向 Pub/Sub 与 RPC 互通 | `cross_pubsub_legacy_to_new`、`cross_pubsub_new_to_legacy`、`cross_rpc_legacy_to_new`、`cross_rpc_new_to_legacy` |
+| 数据端点由操作系统分配端口：发布地址可拨号、端口互不重复、释放后可重新监听 | `port_allocation_test` |
+| `Bind` 失败带后端错误细节；回读不可解析（含 `:0`）时不发布地址 | `port_allocation_test` |
 
 测试分组、运行命令与跨进程端口约定见 [guides/testing.md](../guides/testing.md)。
 

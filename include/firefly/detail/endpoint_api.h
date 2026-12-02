@@ -24,7 +24,7 @@
 /// @par Publisher，Core 为 WriterCore
 /// | 操作 | 契约 | Core 保留的职责 |
 /// | --- | --- | --- |
-/// | Bind(std::string* endpoint) | 绑定本地监听端点并写回不透明地址串；失败返回非 kOk。 | 注册中心登记地址、日志与 Result 文案。 |
+/// | Bind(std::string* endpoint, std::string* error) | 绑定本地监听端点（NNG 由操作系统分配端口并回读实际地址）并写回不透明地址串；失败返回非 kOk，若 error 非空则写入后端错误细节。 | 注册中心登记地址、日志与 Result 文案。 |
 /// | Send(bytes) | 按消息提交一帧；不保证对端已收到。kWouldBlock 仅表示本地发送窗口满。 | WriteStatus 映射、kNoSubscriber 判定、统计。 |
 /// | Close() | 幂等；置位后所有 Send 返回 kClosed；可跨线程调用并唤醒阻塞 I/O。 | 停止接纳后调用，随后注销并回收。 |
 ///
@@ -44,7 +44,7 @@
 /// @par RpcResponder，Core 为 ServiceCore
 /// | 操作 | 契约 | Core 保留的职责 |
 /// | --- | --- | --- |
-/// | Bind(std::string* endpoint) | 绑定本地监听端点并写回地址串。 | 注册中心登记、日志。 |
+/// | Bind(std::string* endpoint, std::string* error) | 绑定本地监听端点并写回地址串；失败时 error 携带后端错误细节。 | 注册中心登记、日志。 |
 /// | Receive(request, ReplyToken*, deadline) | 收一帧请求；成功时适配器生成不透明 token 交回，token 与本次请求一一对应。绝对 deadline 在每次阻塞前重算。 | 调用业务回调、统计、串行回调约束。 |
 /// | Reply(token, frame, deadline) | 适配器消费 token 并把已编码的响应帧写回原请求；token 只能使用一次，错误或超时也必须用同一 token 应答或丢弃。 | 编码帧、业务错误码映射；不解析 token。 |
 /// | Close() | 幂等、跨线程唤醒阻塞 Receive；之后所有 Receive 与 Reply 返回 kClosed。 | 停止接收、唤醒、join、注销。 |

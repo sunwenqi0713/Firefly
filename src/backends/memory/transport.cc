@@ -67,7 +67,8 @@ class MemoryPublisher final : public Publisher {
  public:
   explicit MemoryPublisher(std::shared_ptr<MemoryBus> bus) : bus_(std::move(bus)) {}
 
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string* error) override {
+    (void)error;  // 内存后端没有监听器，地址回读不会失败
     if (endpoint == nullptr) return TransferStatus::kInvalidArgument;
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     auto channel = std::make_shared<MemoryPubChannel>();
@@ -303,7 +304,8 @@ class MemoryResponder final : public RpcResponder {
   explicit MemoryResponder(std::shared_ptr<MemoryBus> bus) : bus_(std::move(bus)) {}
   ~MemoryResponder() override { Close(); }
 
-  TransferStatus Bind(std::string* endpoint) override {
+  TransferStatus Bind(std::string* endpoint, std::string* error) override {
+    (void)error;  // 内存后端没有监听器，地址回读不会失败
     if (endpoint == nullptr) return TransferStatus::kInvalidArgument;
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     auto target = std::make_shared<MemoryRpcEndpoint>();

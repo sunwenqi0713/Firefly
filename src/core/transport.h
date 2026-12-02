@@ -42,7 +42,9 @@ class ReplyToken {
 class Publisher {
  public:
   virtual ~Publisher() = default;
-  virtual TransferStatus Bind(std::string* endpoint) = 0;
+  // 绑定本地监听端点并写回地址串。失败时若 error 非空，写入后端错误细节
+  // （含具体传输错误码），供创建路径拼进 Result::message；成功时不改 error。
+  virtual TransferStatus Bind(std::string* endpoint, std::string* error) = 0;
   virtual TransferStatus Send(const std::string& bytes) = 0;
   virtual void Close() = 0;
 };
@@ -71,7 +73,8 @@ class RpcRequester {
 class RpcResponder {
  public:
   virtual ~RpcResponder() = default;
-  virtual TransferStatus Bind(std::string* endpoint) = 0;
+  // 语义同 Publisher::Bind：失败时 error 携带后端错误细节。
+  virtual TransferStatus Bind(std::string* endpoint, std::string* error) = 0;
   virtual TransferStatus Receive(std::string* request,
                                  std::unique_ptr<ReplyToken>* token,
                                  Deadline deadline) = 0;
