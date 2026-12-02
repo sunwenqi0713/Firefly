@@ -24,6 +24,7 @@
 2. 停止 Reader 或 Service：先阻止接收循环继续运行，调用角色 `Close()` 唤醒阻塞操作，再等待非当前工作线程退出并解除发现关系。若在自身回调线程上触发关闭，跳过等待自身的步骤，循环在回调返回后退出。
 3. Client 关闭：停止接纳，以 `kCancelled` 兑现全部排队与在途请求（每条只兑现一次），关闭适配器唤醒仍在 `Exchange` 里的 I/O，再等待执行者退出。关停不等待在途请求自然到期，因此也不受发现查询与传输等待支配。
 4. 全局 `Shutdown()` 触发进程级信号；应用用端点级关闭控制已有通信，随后调用 `Clear()`。全局清理重置默认发现并等待已登记的 Reader 与 Service 的在途回调。释放资源后要停止后续派发，应先关闭相应端点。
+5. `Init()` 安装进程级信号处理。Windows 用 `SetConsoleCtrlHandler`；POSIX 用 `SIGINT`/`SIGTERM`，处理器**只**向非阻塞 self-pipe 写通知字节，由普通线程读出后置关停标志，因此信号可在任意线程到达而不触发加锁。重复信号是幂等的。`Clear()` 停止读取线程但保留处理器；这期间到达的信号被丢弃，下一次 `Init()` 启动时清空，不会让新一代运行时立刻处于关停态。管道创建、读取线程或 `sigaction` 安装失败时 `Init()` 返回 false 且不安装处理器，保持默认终止语义。
 
 ## 3. 并发与执行位置
 
@@ -178,6 +179,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 旧版进程与新版进程双向 Pub/Sub 与 RPC 互通 | `cross_pubsub_legacy_to_new`、`cross_pubsub_new_to_legacy`、`cross_rpc_legacy_to_new`、`cross_rpc_new_to_legacy` |
 | 数据端点由操作系统分配端口：发布地址可拨号、端口互不重复、释放后可重新监听 | `port_allocation_test` |
 | `Bind` 失败带后端错误细节；回读不可解析（含 `:0`）时不发布地址 | `port_allocation_test` |
+| POSIX 信号只做异步信号安全通知；重复信号与 `Clear()` 后重新 `Init()` 都能再次等待关停 | `signal_shutdown_test`（仅 POSIX 构建） |
 
 测试分组、运行命令与跨进程端口约定见 [guides/testing.md](../guides/testing.md)。
 

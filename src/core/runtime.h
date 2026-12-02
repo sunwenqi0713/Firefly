@@ -9,6 +9,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@ class ShutdownManager {
 
   ShutdownManager(const ShutdownManager&) = delete;
   ShutdownManager& operator=(const ShutdownManager&) = delete;
+  ~ShutdownManager();
 
   bool Init(const char* binary_name);
   void Clear();
@@ -51,6 +53,18 @@ class ShutdownManager {
 
  private:
   ShutdownManager() = default;
+
+#if !defined(_WIN32)
+  // POSIX 信号路径：处理器只向非阻塞 self-pipe 写 1 字节（异步信号安全），
+  // 由普通线程读出后调用 RequestShutdown()，绝不在处理器里加锁或唤醒条件变量。
+  bool StartSignalPump();
+  void StopSignalPump();
+  void DrainSignalNotifications();
+  void SignalPumpLoop();
+
+  std::thread signal_pump_;
+  std::atomic<bool> signal_pump_running_{false};
+#endif
 
   std::atomic<bool> shutdown_{false};
   std::atomic<bool> inited_{false};
