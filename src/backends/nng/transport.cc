@@ -300,6 +300,16 @@ class NngRequester final : public RpcRequester {
     auto fresh = std::make_unique<NngSocket>();
     int r = nng_req0_open(&fresh->Socket());
     if (r != 0) return MapNngStatus(r);
+    // 一次 Exchange 只允许一次投递尝试。req0 默认会在 REQ_RESENDTIME 到期
+    // 或**对端断连**时自动重发同一个请求，那会让同一次调用再次进入服务端
+    // handler；Firefly 不要求业务幂等，因此关掉重发（0 = 不设重发计时器），
+    // 是否重试由调用方按业务语义决定。设置失败就放弃本次建连，避免在不知情
+    // 的情况下退回"可能重复执行"的行为。
+    r = nng_socket_set_ms(fresh->Socket(), NNG_OPT_REQ_RESENDTIME, 0);
+    if (r != 0) {
+      FY_WARN("nng req0 resend-off: %s", nng_strerror(r));
+      return MapNngStatus(r);
+    }
     r = nng_dial(fresh->Socket(), endpoint.c_str(), nullptr, 0);
     if (r != 0) return MapNngStatus(r);
     sock_ = std::move(fresh);

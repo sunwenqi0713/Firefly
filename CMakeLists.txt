@@ -259,6 +259,10 @@ if(FIREFLY_WITH_NNG)
   add_firefly_test(firefly_port_allocation_test
       tests/integration/port_allocation_test.cpp)
   use_firefly_internal(firefly_port_allocation_test)
+  # 2.2 回归：req0 不自动重发；慢服务超时不重复执行；服务重建后调用恢复。
+  add_firefly_test(firefly_rpc_reconnect_test
+      tests/integration/rpc_reconnect_test.cpp)
+  use_firefly_internal(firefly_rpc_reconnect_test)
 endif()
 # 2.2 G2 回归：注册、发现快照、就绪判定与连接选择使用同一后端规则。
 add_firefly_test(firefly_backend_filter_test
@@ -401,7 +405,8 @@ set(FIREFLY_PORT_LOCK_TESTS
     stats_test fake_transport_test creation_failure_test clear_wait_test review_regression_test
     concurrency_contract_test registry_contract_test backend_filter_test)
 if(FIREFLY_WITH_NNG)
-  list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test)
+  list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test
+      rpc_reconnect_test)
 endif()
 if(NOT WIN32)
   list(APPEND FIREFLY_PORT_LOCK_TESTS signal_shutdown_test)
