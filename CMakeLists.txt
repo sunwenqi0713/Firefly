@@ -359,6 +359,12 @@ if(FIREFLY_WITH_NNG)
       37513 37514 NEW_PUB_FIRST_READY)
 endif()
 
+# 1.3 回归：POSIX 信号只触发异步信号安全的通知，由普通线程兑现关停。
+if(NOT WIN32)
+  add_firefly_test(firefly_signal_shutdown_test
+      tests/integration/signal_shutdown_test.cpp)
+endif()
+
 # 端口隔离：所有依赖注册中心的测试共享同一 RESOURCE_LOCK。
 set(FIREFLY_PORT_LOCK_TESTS
     e2e_test reader_test client_test
@@ -369,6 +375,9 @@ set(FIREFLY_PORT_LOCK_TESTS
     concurrency_contract_test registry_contract_test)
 if(FIREFLY_WITH_NNG)
   list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test)
+endif()
+if(NOT WIN32)
+  list(APPEND FIREFLY_PORT_LOCK_TESTS signal_shutdown_test)
 endif()
 set_tests_properties(${FIREFLY_PORT_LOCK_TESTS}
     PROPERTIES RESOURCE_LOCK firefly_registry_port)
