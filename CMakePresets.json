@@ -4,21 +4,50 @@
   "configurePresets": [
     {
       "name": "default",
-      "displayName": "vcpkg x64-windows (Debug)",
+      "displayName": "Ninja + vcpkg（Debug，NNG 后端）",
+      "description": "工具链与 ninja 位置取自环境变量 VCPKG_ROOT / VCPKG_TRIPLET；scripts/build.ps1 会补齐默认值。",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
+      "environment": {
+        "VSLANG": "1033"
+      },
       "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "D:/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "$env{VCPKG_TRIPLET}",
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_MAKE_PROGRAM": "D:/vcpkg/downloads/tools/ninja-1.13.2-windows/ninja.exe"
+        "VCPKG_APPLOCAL_DEPS": "OFF"
+      }
+    },
+    {
+      "name": "no-nng",
+      "displayName": "无 NNG（内存后端，Debug）",
+      "description": "使用 -DCMAKE_PREFIX_PATH 指定的依赖前缀；不与 default 共用构建目录。",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-mem",
+      "environment": {
+        "VSLANG": "1033"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "FIREFLY_WITH_NNG": "OFF",
+        "CMAKE_DISABLE_FIND_PACKAGE_nng": "TRUE"
       }
     }
   ],
   "buildPresets": [
-    { "name": "default", "configurePreset": "default" }
+    { "name": "default", "configurePreset": "default" },
+    { "name": "no-nng", "configurePreset": "no-nng" }
   ],
   "testPresets": [
-    { "name": "default", "configurePreset": "default", "output": { "outputOnFailure": true } }
+    {
+      "name": "default",
+      "configurePreset": "default",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "no-nng",
+      "configurePreset": "no-nng",
+      "output": { "outputOnFailure": true }
+    }
   ]
 }
