@@ -14,6 +14,13 @@
 // 现在 status 字段承载 code，客户端可据以返回不同的 ErrorCode。
 //
 // 注意：本文件不引入任何 nng 头，公共头不得因包含本文件而泄漏传输层细节。
+//
+// 新增状态码的线上兼容（见 contracts.md §8）：status 的整数值就是 ErrorCode
+// 的枚举值，所以既有码的数值不得改变。kMessageTooLarge 显式取 100，落在
+// 0..kTransport 的旧值域之外：
+//   - 新版收到 100 时正常解出 kMessageTooLarge；
+//   - 旧版只接受 0..kTransport，看到 100 判为帧非法并按 kSerialization 兑现，
+//     这是为旧端定义的映射，不会把帧内容误当成业务成功。
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -24,6 +31,13 @@
 
 namespace firefly {
 namespace detail {
+
+// 线上合法状态：0..kTransport（kCancelled 是本地码，不上线），外加显式取值的
+// kMessageTooLarge。其余数值一律判为帧非法。
+inline bool IsWireStatus(std::uint32_t status) noexcept {
+  return status <= static_cast<std::uint32_t>(ErrorCode::kTransport) ||
+         status == static_cast<std::uint32_t>(ErrorCode::kMessageTooLarge);
+}
 
 inline std::string EncodeResponse(ErrorCode code, const std::string& payload) {
   std::string frame("FFRP", 4);
@@ -47,11 +61,7 @@ inline bool DecodeResponse(const std::string& frame, ErrorCode* code,
   }
   std::uint32_t status = 0;
   std::memcpy(&status, frame.data() + 4, sizeof(status));
-  // 应答帧 status 的合法上界固定为 kTransport（ErrorCode 枚举序中的位置）。
-  // kCancelled 是本地取消码、不进协议帧，故不随其加入而放宽上界。
-  constexpr std::uint32_t kMaxWireStatus =
-      static_cast<std::uint32_t>(ErrorCode::kTransport);
-  if (status > kMaxWireStatus) {
+  if (!IsWireStatus(status)) {
     return false;
   }
   *code = static_cast<ErrorCode>(status);

@@ -21,6 +21,7 @@
 #include <nng/protocol/reqrep0/req.h>
 
 #include "firefly/common/log.h"
+#include "firefly/common/types.h"
 #include "core/backend_access.h"
 #include "backends/nng/net.h"
 
@@ -65,6 +66,34 @@ TransferStatus MapNngStatus(int r) noexcept {
   if (r == NNG_ECLOSED || r == NNG_ECANCELED) return TransferStatus::kClosed;
   if (r == NNG_EINVAL) return TransferStatus::kInvalidArgument;
   return TransferStatus::kIoError;
+}
+
+// 传输层接收硬上限：在**分配之前**挡掉超额帧。NNG 的语义是「对端发来的消息
+// 超过该值时整条丢弃，0 表示不限」，因此它挡住的正是"对端声称要发一个巨大
+// 消息"这类分配型攻击；被丢掉的帧不会到达本进程，也就无法计入统计。
+//
+// 该选项必须在任何 listener/dialer 建立之前设置，所以只在 socket 刚打开时调用。
+// 设置后立刻回读：所支持版本（1.11）对 sub0/rep0/req0 的 socket 级设置可读，
+// 回读不一致说明语义与预期不符，宁可让建端失败，也不要在"以为有上限"的状态下
+// 运行。失败路径由调用方转成创建失败（kTransport），不静默降级。
+TransferStatus ApplyRecvMaxSize(nng_socket sock, std::size_t limit,
+                                const char* role) {
+  int r = nng_socket_set_size(sock, NNG_OPT_RECVMAXSZ, limit);
+  if (r != 0) {
+    FY_WARN("%s: set recv-size-max=%zu: %s", role, limit, nng_strerror(r));
+    return MapNngStatus(r);
+  }
+  std::size_t actual = 0;
+  r = nng_socket_get_size(sock, NNG_OPT_RECVMAXSZ, &actual);
+  if (r != 0) {
+    FY_WARN("%s: get recv-size-max: %s", role, nng_strerror(r));
+    return MapNngStatus(r);
+  }
+  if (actual != limit) {
+    FY_WARN("%s: recv-size-max readback %zu != %zu", role, actual, limit);
+    return TransferStatus::kIoError;
+  }
+  return TransferStatus::kOk;
 }
 
 // ---------------- Publisher / Subscriber（T1） ----------------
@@ -300,6 +329,10 @@ class NngRequester final : public RpcRequester {
     auto fresh = std::make_unique<NngSocket>();
     int r = nng_req0_open(&fresh->Socket());
     if (r != 0) return MapNngStatus(r);
+    // 响应帧比负载多 8 字节 FFRP 帧头，接收硬上限按帧长设置。
+    TransferStatus limited =
+        ApplyRecvMaxSize(fresh->Socket(), kMaxRpcFrameBytes, "requester");
+    if (limited != TransferStatus::kOk) return limited;
     // 一次 Exchange 只允许一次投递尝试。req0 默认会在 REQ_RESENDTIME 到期
     // 或**对端断连**时自动重发同一个请求，那会让同一次调用再次进入服务端
     // handler；Firefly 不要求业务幂等，因此关掉重发（0 = 不设重发计时器），
@@ -443,6 +476,11 @@ class NngTransportFactory final : public IEndpointFactory {
     if (nng_setopt(sock->Socket(), NNG_OPT_SUB_SUBSCRIBE, "", size_t(0)) != 0) {
       return nullptr;
     }
+    // Pub/Sub 载荷无协议头，接收上限就是负载上限。
+    if (ApplyRecvMaxSize(sock->Socket(), kMaxPayloadBytes, "subscriber") !=
+        TransferStatus::kOk) {
+      return nullptr;
+    }
     return std::make_unique<NngSubscriber>(std::move(sock));
   }
   std::unique_ptr<RpcRequester> CreateRequester() override {
@@ -451,6 +489,11 @@ class NngTransportFactory final : public IEndpointFactory {
   std::unique_ptr<RpcResponder> CreateResponder() override {
     auto sock = std::make_unique<NngSocket>();
     if (nng_rep0_open(&sock->Socket()) != 0) return nullptr;
+    // 请求方向是裸负载、响应方向带 FFRP 帧头，接收上限按较长的帧设置。
+    if (ApplyRecvMaxSize(sock->Socket(), kMaxRpcFrameBytes, "responder") !=
+        TransferStatus::kOk) {
+      return nullptr;
+    }
     return std::make_unique<NngResponder>(std::move(sock));
   }
 };

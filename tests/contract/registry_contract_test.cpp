@@ -385,6 +385,72 @@ int TestRegisterFailureNoResidual() {
   return 0;
 }
 
+// 诊断计数：注册/注销/查询结局/派发/记录数各自可观测，Clear 之后归零。
+// 用增量断言，避免被同一用例内的其他查询（包括辅助函数发起的）干扰。
+int TestRegistryStats() {
+  if (!StartCase("registry_stats")) return 60;
+  auto reg = firefly::detail::DefaultRegistry();
+  const std::string channel = "registry_stats_ch";
+
+  const auto base = reg->Stats();
+  if (int e = Check(base.records == 0 && base.registered == 0 &&
+                        base.query_ok == 0 && base.query_failed == 0,
+                    61)) {
+    return e;
+  }
+
+  std::atomic<int> dispatches{0};
+  const int watch = reg->Watch(RegistryKind::kReader, channel, "",
+                               [&](const std::vector<EndpointRecord>&) {
+                                 dispatches.fetch_add(1);
+                               });
+  if (int e = Check(watch != 0, 62)) return e;
+
+  EndpointRecord rec;
+  rec.kind = RegistryKind::kReader;
+  rec.name = channel;
+  const auto id = reg->Register(rec);
+  if (int e = Check(id != 0, 63)) return e;
+  if (int e = Check(WaitUntil([&] { return dispatches.load() >= 1; }, 3s), 64)) {
+    return e;
+  }
+
+  const auto ok = reg->Query(RegistryKind::kReader, channel);
+  if (int e = Check(
+          ok.status == QueryStatus::kOk && ok.records.size() == 1, 65)) {
+    return e;
+  }
+  // 已过期的 deadline 必须计入失败，不能折叠成"没有记录"。
+  const auto expired = reg->Query(RegistryKind::kReader, channel, "",
+                                  std::chrono::steady_clock::now() - 1ms);
+  if (int e = Check(expired.status == QueryStatus::kTimeout, 66)) return e;
+
+  if (int e = Check(reg->Unregister(id), 67)) return e;
+  if (int e = Check(WaitUntil([&] { return dispatches.load() >= 2; }, 3s), 68)) {
+    return e;
+  }
+
+  const auto after = reg->Stats();
+  if (int e = Check(after.registered == base.registered + 1, 69)) return e;
+  if (int e = Check(after.unregistered == base.unregistered + 1, 70)) return e;
+  if (int e = Check(after.records == 0, 71)) return e;
+  if (int e = Check(after.query_ok == base.query_ok + 1, 72)) return e;
+  if (int e = Check(after.query_failed == base.query_failed + 1, 73)) return e;
+  if (int e = Check(after.watch_dispatched >= base.watch_dispatched + 2, 74)) {
+    return e;
+  }
+
+  reg->Unwatch(watch);
+  firefly::Clear();
+  const auto cleared = firefly::detail::DefaultRegistry()->Stats();
+  if (int e = Check(cleared.registered == 0 && cleared.records == 0 &&
+                        cleared.watch_dispatched == 0 && cleared.query_ok == 0,
+                    75)) {
+    return e;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -397,6 +463,7 @@ int main() {
       {"clear_and_reinit_no_stale_records", TestClearAndReinitNoStaleRecords},
       {"multi_record_and_backend_filter", TestMultiRecordAndBackendFilter},
       {"register_failure_no_residual", TestRegisterFailureNoResidual},
+      {"stats_counters", TestRegistryStats},
   };
   for (const auto& c : cases) {
     if (int e = c.fn()) {

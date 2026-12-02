@@ -31,6 +31,7 @@ struct WriterCore final : WriterHandle {
   std::atomic<bool> closed_{false};
   std::atomic<std::uint64_t> sent{0};
   std::atomic<std::uint64_t> dropped{0};
+  std::atomic<std::uint64_t> oversize{0};
 };
 
 }  // namespace
@@ -105,6 +106,14 @@ WriteStatus WriterWriteBytes(WriterHandle* handle, const std::string& bytes) {
   if (!core || core->closed_.load(std::memory_order_acquire) || !core->publisher) {
     return WriteStatus::kTransportError;
   }
+  // 尺寸检查在应用层、两个后端共用：超限的字节不进入传输层，因此失败原因
+  // 对调用方可预判，也不会因后端切换而变成"发出去但对端丢掉"。
+  if (bytes.size() > kMaxPayloadBytes) {
+    core->oversize.fetch_add(1, std::memory_order_relaxed);
+    FY_WARN("writer[%s]: payload %zu bytes > limit %zu, not sent",
+            core->config.channel_name.c_str(), bytes.size(), kMaxPayloadBytes);
+    return WriteStatus::kMessageTooLarge;
+  }
   TransferStatus status = core->publisher->Send(bytes);
   WriteStatus result = MapSendError(status);
   if (result == WriteStatus::kAccepted) {
@@ -125,6 +134,7 @@ EndpointStats WriterStats(const WriterHandle* handle) {
   if (!core) return stats;
   stats.sent = core->sent.load(std::memory_order_relaxed);
   stats.dropped = core->dropped.load(std::memory_order_relaxed);
+  stats.oversize = core->oversize.load(std::memory_order_relaxed);
   return stats;
 }
 

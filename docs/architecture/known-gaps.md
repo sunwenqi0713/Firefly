@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | G6 | 内存后端的范围 | 进程内共享总线，**不与 NNG 或其它进程互通**。定位为契约测试与无 NNG 构建验证，非生产推荐。跨进程线兼容由 NNG 后端与 `interop_helper` 覆盖 |
 | G7 | 全局 `Shutdown()` 的级联 | 只置标志，不关闭端点 socket、不停端点线程，回调仍可能触发。端点须单独 `Shutdown()`/析构后再 `Clear()`。见 [contracts.md](contracts.md) §1 |
-| G8 | QoS 协商、背压与 mps 限流 | 只有统计，没有机制。`QosProfile::reliability` 两种取值当前行为一致（均为尽力投递） |
+| G8 | QoS 协商、背压与 mps 限流 | 只有统计，没有机制。`QosProfile::mps` 与 `QosProfile::reliability` 已标注 `[[deprecated]]`：前者从未实现限流，后者两种取值行为相同（均为尽力投递），二者都不产生效果，下一个次版本移除。单条消息尺寸另有硬上限（见 [contracts.md](contracts.md) §4），但那不是背压 |
 | G9 | 跨进程同名端点冲突与请求幂等去重 | 未实现。同名服务跨进程可共存；有副作用的请求需业务自带幂等键 |
 | G10 | Registry 回调持锁派发、`RuntimeConfig` 外部装配 | 未实现。Watch 回调在派发锁内执行，因此禁止重入 Registry |
 | G11 | 二进制 ABI | 无稳定 ABI 承诺。源码级 `[[deprecated]]` 兼容已提供；返回类型变更即 ABI 不兼容，真正的二进制灰度需版本化 soname |

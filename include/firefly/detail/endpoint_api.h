@@ -62,6 +62,10 @@
 /// - Close() 对所有角色都幂等且可跨线程调用：返回后任何仍在阻塞的 I/O 都已
 ///   被唤醒并以 kClosed 返回，此后新调用立即返回 kClosed。
 /// - Exchange 的 deadline 是绝对时间点，不是相对时长。
+/// - 接收方向必须在**分配之前**设硬上限（NNG 用 `NNG_OPT_RECVMAXSZ`）：在任何
+///   listener/dialer 建立之前设置并回读校验，设置或校验失败即让建端失败，不得
+///   静默降级为"不限"。口径见 firefly/common/types.h：订阅端为
+///   `kMaxPayloadBytes`，RPC 端为 `kMaxRpcFrameBytes`（负载 + 8 字节帧头）。
 
 #include <chrono>
 #include <cstdint>

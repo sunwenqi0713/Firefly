@@ -151,6 +151,7 @@ class Client : public ClientBase {
    * @retval kSerialization   请求序列化失败，或响应帧非法、反序列化失败。
    * @retval kServiceNotFound 服务发现中无该服务或没有可连接端点，请求未提交。
    * @retval kQueueFull       本地请求队列已满，请求未提交。
+   * @retval kMessageTooLarge 请求负载超过 kMaxPayloadBytes，请求未提交。
    * @retval kTimeout         排队到期或已提交但未在截止时间前收到响应；对端是否执行未知。
    * @retval kServiceFailed   服务端业务失败，具体码由响应帧带回。
    * @retval kTransport       其他传输层失败。
@@ -317,8 +318,9 @@ class Client : public ClientBase {
   /**
    * @brief 取累计统计快照。
    *
-   * @return sent 为完成一次请求应答交换的条数；Client 不统计 dropped 与
-   *         queue_depth，这两个字段恒为 0。
+   * @return sent 为完成一次请求应答交换的条数；oversize 为因请求或响应超过
+   *         kMaxPayloadBytes 而未发送/未交付的条数；Client 不统计 dropped、
+   *         queue_depth、evicted 与 history_capacity，这些字段恒为 0。
    * @par 线程安全
    * 计数由内部原子量维护，可从任意线程调用；不得与 Shutdown() 并发。
    */

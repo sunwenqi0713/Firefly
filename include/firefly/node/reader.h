@@ -156,8 +156,10 @@ class Reader : public ReaderBase {
   /**
    * @brief 取累计统计快照。
    *
-   * @return recv 为收到条数，dropped 为回调返回 kDropped 的条数（观察队列被
-   *         深度截断的旧消息不计入），queue_depth 为观察队列当前积压条数。
+   * @return recv 为收到条数；dropped 为回调返回 kDropped 的条数；queue_depth
+   *         为观察队列当前积压条数；history_capacity 为生效的 depth；evicted
+   *         为被 depth 挤出的旧消息累计条数（含 SetHistoryDepth 收缩时移除的）；
+   *         oversize 为超过 kMaxPayloadBytes 而被丢弃、未交付的帧数。
    * @par 线程安全
    * 计数由内部原子量与队列锁维护，可从任意线程调用；不得与 Shutdown() 并发，
    * 因为 Shutdown() 会释放内部句柄。

@@ -14,6 +14,7 @@
 | 0006 | [不引入 ZeroMQ 第三后端](0006-no-third-backend-zmq.md) | Accepted（No-go） | 2026-11-24 | — |
 | 0007 | [文档分层与过程记录出库](0007-document-taxonomy-and-process-exit.md) | Accepted | 2026-11-24 | — |
 | 0008 | [构建与运行基础收口（数据端口、POSIX 信号、消费门禁）](0008-build-runtime-baseline-batch1.md) | Accepted | 2026-12-02 | — |
+| 0009 | [单条消息负载固定上限，超限在应用层可预判失败](0009-payload-size-limit.md) | Accepted | 2026-12-02 | — |
 
 ## 状态取值
 

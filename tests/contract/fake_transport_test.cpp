@@ -527,6 +527,23 @@ int main() {
   if (received.load() != 1 || last_seq.load() != 77) return 8;
   if (reader->Stats().recv != 1) return 9;
 
+  // 尺寸守卫：绕过发送侧检查直接把超限帧塞进总线，Core 必须丢弃、计数、
+  // 且不交付给回调；之后端点仍然可用。
+  {
+    {
+      std::lock_guard<std::mutex> lock(bus->mutex);
+      bus->frames.push_back(std::string(firefly::kMaxPayloadBytes + 1, 'x'));
+    }
+    bus->cv.notify_one();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    if (received.load() != 1) return 10;           // 未交付
+    if (reader->Stats().oversize != 1) return 11;  // 计入超限
+    if (reader->Stats().recv != 1) return 12;      // recv 不含被拒帧
+    if (writer->Write(msg) != firefly::WriteStatus::kAccepted) return 13;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    if (received.load() != 2) return 14;           // 之后仍能收发
+  }
+
   if (int e = TestRoleCloseAndDeadline(); e != 0) return e;
   if (int e = TestRealAdapterDeadlineAndClose(); e != 0) return e;
 

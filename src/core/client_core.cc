@@ -167,6 +167,15 @@ struct ClientCore final : ClientHandle {
       return out;
     }
     sent_count_.fetch_add(1, std::memory_order_relaxed);
+    // 防御：NNG 的接收硬上限已挡住超额帧，但适配器契约只承诺"一帧字节"，
+    // 这里再按帧长判一次，保证任何后端都不会把超额响应交给反序列化。
+    if (frame.size() > kMaxRpcFrameBytes) {
+      oversize_count_.fetch_add(1, std::memory_order_relaxed);
+      FY_WARN("client[%s]: response frame %zu bytes > limit %zu, dropped",
+              service_name.c_str(), frame.size(), kMaxRpcFrameBytes);
+      out.code = ErrorCode::kMessageTooLarge;
+      return out;
+    }
 
     ErrorCode frame_code = ErrorCode::kSerialization;
     std::string payload;
@@ -379,6 +388,7 @@ struct ClientCore final : ClientHandle {
   std::atomic<bool> shutdown_done_{false};
 
   std::atomic<std::uint64_t> sent_count_{0};
+  std::atomic<std::uint64_t> oversize_count_{0};
 };
 
 }  // namespace
@@ -406,6 +416,14 @@ WireResponse ClientSendBytes(ClientHandle* handle, const std::string& bytes,
                              std::chrono::milliseconds timeout) {
   auto* core = static_cast<ClientCore*>(handle);
   if (!core) return {ErrorCode::kNotReady, ""};
+  // 发送侧超限在入队之前就判掉：不占队列槽位、不消耗调用方预算，也不必等
+  // 服务端把请求丢掉。判定口径与 Pub/Sub 相同（负载字节数）。
+  if (bytes.size() > kMaxPayloadBytes) {
+    core->oversize_count_.fetch_add(1, std::memory_order_relaxed);
+    FY_WARN("client[%s]: request %zu bytes > limit %zu, not sent",
+            core->service_name.c_str(), bytes.size(), kMaxPayloadBytes);
+    return {ErrorCode::kMessageTooLarge, ""};
+  }
   // 同步请求也走同一有界队列；不出队不兑现，不占用调用线程做 I/O。
   auto promise = std::make_shared<std::promise<WireResponse>>();
   auto future = promise->get_future();
@@ -424,6 +442,13 @@ std::uint64_t ClientAsyncSendBytes(ClientHandle* handle,
   auto* core = static_cast<ClientCore*>(handle);
   if (!core) {
     if (on_settled) on_settled(ErrorCode::kNotReady, "");
+    return 0;
+  }
+  if (bytes.size() > kMaxPayloadBytes) {
+    core->oversize_count_.fetch_add(1, std::memory_order_relaxed);
+    FY_WARN("client[%s]: request %zu bytes > limit %zu, not sent",
+            core->service_name.c_str(), bytes.size(), kMaxPayloadBytes);
+    if (on_settled) on_settled(ErrorCode::kMessageTooLarge, "");
     return 0;
   }
   // deadline 在入队这一刻确定，排队时间计入总预算。
@@ -485,6 +510,7 @@ EndpointStats ClientStats(const ClientHandle* handle) {
   auto* core = static_cast<const ClientCore*>(handle);
   if (!core) return stats;
   stats.sent = core->sent_count_.load(std::memory_order_relaxed);
+  stats.oversize = core->oversize_count_.load(std::memory_order_relaxed);
   return stats;
 }
 

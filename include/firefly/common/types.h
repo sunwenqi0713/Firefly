@@ -21,6 +21,39 @@ namespace firefly {
 class NullType {};
 
 // ---------------------------------------------------------------------------
+// 尺寸上限
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief 单条消息**负载**的尺寸上限（字节），Pub/Sub 与 RPC 共用。
+ *
+ * 口径：protobuf 序列化后的字节数，不含 Firefly 自己的协议头。
+ * - Pub/Sub：传输层看到的字节数就是负载本身，两者相等；
+ * - RPC：请求方向与 Pub/Sub 相同（裸负载），响应方向额外带 8 字节 FFRP 帧头
+ *   （magic + status，见 kRpcFrameHeaderBytes）。因此 RPC 的传输层接收上限是
+ *   `kMaxPayloadBytes + kRpcFrameHeaderBytes`，而应用层判定始终只数负载。
+ * - 0 字节是合法消息（全默认 protobuf 消息），不被上限拒绝。
+ *
+ * 默认值 8 MiB：覆盖常见图像/点云类消息，同时把单端点最坏内存占用限制在
+ * `depth × 8 MiB`（Observe 队列按 depth 截断）。两个后端共用同一常量，
+ * 后端切换不改变应用契约。
+ *
+ * @note 发送侧超限是可预判的，返回 `WriteStatus::kMessageTooLarge` 或
+ *       `ErrorCode::kMessageTooLarge`；接收侧超限被丢弃并计入
+ *       `EndpointStats::oversize`。NNG 后端还会在分配之前用传输层硬上限
+ *       （`NNG_OPT_RECVMAXSZ`）挡掉超额帧，此时帧在传输层就被丢弃，Firefly
+ *       观测不到，因此不计入 `oversize`。
+ */
+inline constexpr std::size_t kMaxPayloadBytes = 8u * 1024u * 1024u;
+
+/// @brief RPC 响应帧头长度（magic 4 字节 + status 4 字节）；帧总长 = 8 + 负载。
+inline constexpr std::size_t kRpcFrameHeaderBytes = 8;
+
+/// @brief RPC 方向的传输层接收上限：帧头 + 负载。
+inline constexpr std::size_t kMaxRpcFrameBytes =
+    kMaxPayloadBytes + kRpcFrameHeaderBytes;
+
+// ---------------------------------------------------------------------------
 // 错误码与结果类型
 // ---------------------------------------------------------------------------
 
@@ -55,7 +88,11 @@ enum class ErrorCode {
   kServiceFailed,    ///< 服务端业务失败，与超时、服务不存在严格区分。
   kNotReady,         ///< Init() 未调用、已 Shutdown，或要删除的端点不存在。
   kTransport,        ///< 底层传输或注册中心操作失败；具体原因写入 Result::message。
-  kCancelled         ///< 调用方显式撤销，请求未在服务端执行；只在本地兑现，不上线。
+  kCancelled,        ///< 调用方显式撤销，请求未在服务端执行；只在本地兑现，不上线。
+  /// 负载超过 kMaxPayloadBytes，请求或响应未发送。**显式赋值**：既有码的整数值
+  /// 同时是 RPC 响应帧里的 status，改动会让旧版进程误读；新码取 100 落在既有
+  /// 序列之外，旧端按帧非法处理并映射为 kSerialization（见 rpc_frame.h）。
+  kMessageTooLarge = 100
 };
 
 /// @brief 取 ErrorCode 的可读名，供 Result::message 与 FireflyException 拼装定位线索。
@@ -79,6 +116,7 @@ inline const char* ErrorCodeToString(ErrorCode code) noexcept {
     case ErrorCode::kNotReady:        return "kNotReady";
     case ErrorCode::kTransport:       return "kTransport";
     case ErrorCode::kCancelled:       return "kCancelled";
+    case ErrorCode::kMessageTooLarge: return "kMessageTooLarge";
   }
   return "kUnknown";
 }
@@ -234,7 +272,8 @@ enum class WriteStatus {
   kNoSubscriber,        ///< 通道当前无 Reader，消息未发送。
   kQueueFull,           ///< 本地发送队列已满，消息未发送。
   kSerializationError,  ///< 消息序列化失败，消息未发送。
-  kTransportError       ///< Writer 未初始化、已关停，或底层传输失败。
+  kTransportError,      ///< Writer 未初始化、已关停，或底层传输失败。
+  kMessageTooLarge      ///< 序列化后负载超过 kMaxPayloadBytes，消息未发送。
 };
 
 /// @brief 便于灰度迁移：旧写法 `if (!writer->Write(msg))` 继续可用。
@@ -248,16 +287,28 @@ inline bool operator!(WriteStatus s) noexcept {
  * @brief 端点的实时统计快照。
  *
  * dropped 的统计口径按端点角色不同：Writer 统计本地队列满丢弃，Reader 统计
- * 回调返回 kDropped 的条数（观察队列被深度截断的旧消息不计入）。两者都不含
- * 序列化与传输错误。queue_depth 是 Observe 队列的**实时积压条数**而非配置值；
- * Writer、Service、Client 无 Observe 队列，该字段恒为 0。
- * mps 限流尚未实现，本结构只提供累计计数，不提供速率。
+ * 回调返回 kDropped 的条数（观察队列被深度截断的旧消息计入 evicted，不计入
+ * dropped）。两者都不含序列化与传输错误。queue_depth 是 Observe 队列的
+ * **实时积压条数**而非配置值；Writer、Service、Client 无 Observe 队列，该字段
+ * 恒为 0。
+ *
+ * oversize 统计的是 **Firefly 能观测到** 的尺寸超限：发送侧拒绝（序列化后
+ * 负载超过 kMaxPayloadBytes 而未发送）与接收侧丢弃（收到的帧超过上限、未交给
+ * 回调或缓存）。传输层自己丢掉的超额帧（NNG 的 RECVMAXSZ）在本进程内不可见，
+ * 不计入此值——不要用它计算端到端丢弃率。
+ *
+ * history_capacity 与 evicted 一起给出历史缓存覆盖：容量即当前生效的 depth，
+ * 覆盖度 = queue_depth / history_capacity；evicted 是累计被 depth 挤出的旧消息
+ * 条数（含 ReaderSetHistoryDepth 主动收缩时移除的条数），每次挤出精确加 1。
  */
 struct EndpointStats {
   std::uint64_t sent = 0;         ///< 成功交给传输层的消息条数。
   std::uint64_t recv = 0;         ///< 成功收到并交给回调或写入 Observe 队列的条数；回调返回 kDropped 也计入。
   std::uint64_t dropped = 0;      ///< 丢弃条数：Writer 统计本地队列满丢弃，Reader 统计回调返回 kDropped，Client 不统计。
   std::uint64_t queue_depth = 0;  ///< Observe 队列当前积压条数；非 Reader 端点恒为 0。
+  std::uint64_t oversize = 0;     ///< 因超过 kMaxPayloadBytes 而未发送或未交付的条数（发送侧拒绝 + 接收侧丢弃）。
+  std::uint64_t evicted = 0;      ///< 历史缓存被 depth 挤出的旧消息累计条数；非 Reader 端点恒为 0。
+  std::uint64_t history_capacity = 0;  ///< 历史缓存容量（= 生效 depth）；非 Reader 端点恒为 0。
 };
 
 /**
@@ -298,15 +349,24 @@ enum class QosDurabilityPolicy : std::uint8_t {
  * @brief 通道 QoS 配置。
  *
  * 策略名描述目标语义，逐字段的实际生效情况见各枚举值与下列字段注释。
- * 当前唯一真正影响行为的字段是 depth。
+ * 当前唯一真正影响行为的字段是 depth。`mps` 与 `reliability` 已标注弃用：
+ * 前者从未实现限流，后者两种取值行为相同，二者都不再产生任何效果。
  *
  * @sa docs/architecture/known-gaps.md 「QoS 仅 depth 生效」
  */
 struct QosProfile {
   QosHistoryPolicy history = QosHistoryPolicy::kKeepLast;  ///< 历史策略；只影响 depth 的解释，不单独生效。
   std::uint32_t depth = 1;      ///< 保留样本数，须大于 0；Reader 的 Observe 队列即按此值截断。
-  std::uint32_t mps = 0;        ///< 每秒最大样本数，0 表示不限；当前无限流实现，不生效。
-  QosReliabilityPolicy reliability = QosReliabilityPolicy::kReliable;  ///< 可靠性策略；当前两种取值行为相同。
+  /// @deprecated 未实现限流，取任何值都不改变行为（Writer 不限速，Reader 不丢帧）。
+  /// 需要限速请在发布侧自行控制节奏，或对端按处理能力主动丢弃。保留字段只为
+  /// 兼容既有调用方；下一个次版本将移除，请提前停止依赖它。
+  [[deprecated("Firefly: QosProfile::mps does nothing; rate-limit on the publisher side")]]
+  std::uint32_t mps = 0;
+  /// @deprecated 两种取值行为相同：均为至多一次投递，无确认、无重传、无持久化。
+  /// 需要端到端确认请改用 Service/Client。保留字段只为兼容既有调用方；下一个
+  /// 次版本将移除，请提前停止依赖它。
+  [[deprecated("Firefly: QosProfile::reliability is a no-op; use Service/Client for acknowledgement")]]
+  QosReliabilityPolicy reliability = QosReliabilityPolicy::kReliable;
   QosDurabilityPolicy durability = QosDurabilityPolicy::kVolatile;    ///< 持久性策略；当前两种取值行为相同。
 };
 

@@ -110,6 +110,7 @@ class Writer : public WriterBase {
    * @retval kNoSubscriber       通道当前无 Reader，消息未发送。
    * @retval kQueueFull          本地发送队列已满，消息未发送。
    * @retval kSerializationError 序列化失败，消息未发送。
+   * @retval kMessageTooLarge    序列化后的负载超过 kMaxPayloadBytes，消息未发送。
    * @retval kTransportError     Writer 未初始化、已关停，或底层传输失败。
    *
    * @pre Writer 已成功 Init()。
@@ -140,7 +141,8 @@ class Writer : public WriterBase {
    * @brief 取累计统计快照。
    *
    * @return sent 为成功交给传输层的条数，dropped 为本地队列满丢弃的条数，
-   *         queue_depth 对 Writer 恒为 0。
+   *         oversize 为因超过 kMaxPayloadBytes 而未发送的条数，queue_depth、
+   *         evicted 与 history_capacity 对 Writer 恒为 0。
    * @par 线程安全
    * 计数由内部原子量维护，可从任意线程调用；不得与 Shutdown() 并发，
    * 因为 Shutdown() 会释放内部句柄。

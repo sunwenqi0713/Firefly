@@ -15,3 +15,12 @@ message CalcRequest {
 message CalcResponse {
   int64 sum = 1;
 }
+
+// 带可变长度负载的 RPC 消息，用于尺寸上限用例（请求/响应方向都能造到上限附近）。
+message BlobRequest {
+  string content = 1;
+}
+
+message BlobResponse {
+  string content = 1;
+}
