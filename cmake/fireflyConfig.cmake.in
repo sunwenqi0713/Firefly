@@ -12,8 +12,20 @@
 # 会重复定义符号，只能选其一。
 
 include(CMakeFindDependencyMacro)
-find_dependency(protobuf CONFIG)
 find_dependency(Threads)
+
+# Protobuf 与顶层配置共用同一判定：先 CONFIG，缺 protobuf::libprotobuf 时回退
+# MODULE（发行版开发包）。失败时按 find_package 约定把本包标记为未找到，
+# 而不是 FATAL_ERROR，保证 find_package(firefly QUIET) 行为正常。
+include("${CMAKE_CURRENT_LIST_DIR}/FireflyFindProtobuf.cmake")
+firefly_find_protobuf(_firefly_protobuf_ok)
+if(NOT _firefly_protobuf_ok)
+  set(${CMAKE_FIND_PACKAGE_NAME}_FOUND FALSE)
+  set(${CMAKE_FIND_PACKAGE_NAME}_NOT_FOUND_MESSAGE
+      "Firefly requires protobuf (CONFIG or MODULE) exposing protobuf::libprotobuf")
+  return()
+endif()
+
 if(@FIREFLY_CONFIG_WITH_NNG@)
   find_dependency(nng CONFIG)
 endif()

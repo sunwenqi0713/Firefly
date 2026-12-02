@@ -1,0 +1,222 @@
+name: ci
+
+# 构建、安装与运行门禁（第一批 1.4）。
+# 三个平台作业共用同一套 CMake 入口；失败时保留 CTest 日志与跨进程输出。
+# sanitizer 作业目前只做基线采集（continue-on-error），稳定后再纳入阻断。
+
+on:
+  push:
+    branches: [main, refactor-compact]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc:
+    name: Windows / MSVC + vcpkg
+    runs-on: windows-2022
+    env:
+      VCPKG_ROOT: C:\vcpkg
+      VCPKG_TRIPLET: x64-windows
+      VSLANG: "1033"
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      # 把 MSVC / Windows SDK 注入后续步骤（等价于 vcvars64），与
+      # scripts/build.ps1 的注入内容一致；VSLANG 由 job env 固定为 1033。
+      - name: 注入 MSVC 环境
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: 确认 ninja
+        shell: bash
+        run: ninja --version || choco install ninja -y --no-progress
+
+      - name: 准备依赖缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            ${{ github.workspace }}\build\vcpkg_installed
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+
+      # 依赖跟踪探针随后用 ninja -t deps 的实际记录验收。
+      - name: 配置 + 构建（NNG 后端）
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows \
+            -DCMAKE_BUILD_TYPE=Debug -DVCPKG_APPLOCAL_DEPS=OFF \
+            -DFIREFLY_WITH_NNG=ON 2>&1 | tee configure-on.log
+          grep -q "NNG backend ENABLED" configure-on.log
+          cmake --build build --parallel
+
+      - name: 头文件依赖跟踪探针
+        shell: bash
+        run: bash scripts/check_header_deps.sh build
+
+      - name: 全量测试
+        shell: bash
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-windows.log
+
+      - name: 网络后端 OFF（内存）配置 + 测试
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake -S . -B build-no-nng -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DFIREFLY_WITH_NNG=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE 2>&1 | tee configure-off.log
+          grep -q "NNG backend DISABLED" configure-off.log
+          cmake --build build-no-nng --parallel
+          ctest --test-dir build-no-nng --output-on-failure
+
+      - name: 安装与下游消费门禁
+        shell: bash
+        run: bash scripts/check_install.sh --on-build build --off-build build-no-nng --skip-off
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-windows
+          path: |
+            ctest-windows.log
+            configure-off.log
+            build/configure-on.log
+          if-no-files-found: ignore
+
+  linux-vcpkg:
+    name: Linux / vcpkg
+    runs-on: ubuntu-24.04
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装构建工具
+        run: sudo apt-get update -qq && sudo apt-get install -y cmake ninja-build g++ python3
+
+      - name: 引导 vcpkg
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: 配置 + 构建（NNG 后端）
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DCMAKE_BUILD_TYPE=Debug -DFIREFLY_WITH_NNG=ON
+          cmake --build build --parallel 4
+
+      - name: 全量测试
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-linux.log
+
+      - name: 网络后端 OFF（内存）
+        run: |
+          cmake -S . -B build-no-nng -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DFIREFLY_WITH_NNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE
+          cmake --build build-no-nng --parallel 4
+          ctest --test-dir build-no-nng --output-on-failure
+
+      - name: 安装与下游消费门禁
+        run: bash scripts/check_install.sh --on-build build --skip-off
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-linux-vcpkg
+          path: ctest-linux.log
+          if-no-files-found: ignore
+
+  linux-system:
+    # 只有发行版开发包的环境：验证 Protobuf 的 CONFIG → MODULE 回退与
+    # 系统 NNG 包，不依赖 vcpkg。
+    name: Linux / 系统包（libprotobuf-dev + libnng-dev）
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake ninja-build g++ python3 \
+            libprotobuf-dev protobuf-compiler libnng-dev
+
+      - name: 配置 + 构建 + 测试
+        run: |
+          set -o pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DFIREFLY_WITH_NNG=ON 2>&1 | tee configure-system.log
+          grep -E "NNG backend ENABLED" configure-system.log
+          cmake --build build --parallel 4
+          ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-system.log
+
+      - name: 安装与下游消费门禁
+        run: bash scripts/check_install.sh --on-build build --skip-off
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-linux-system
+          path: |
+            configure-system.log
+            ctest-system.log
+          if-no-files-found: ignore
+
+  linux-sanitizers:
+    # 基线采集：先记录 ASan + UBSan 的现有失败，稳定后再去掉 continue-on-error。
+    name: Linux / ASan + UBSan（基线）
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装构建工具
+        run: sudo apt-get update -qq && sudo apt-get install -y cmake ninja-build g++ python3
+
+      - name: 引导 vcpkg
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: 配置 + 构建 + 测试（ASan + UBSan）
+        run: |
+          set -o pipefail
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DFIREFLY_WITH_NNG=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" 2>&1 | tee configure-asan.log
+          cmake --build build-asan --parallel 4
+          ctest --test-dir build-asan --output-on-failure -j 2 2>&1 | tee ctest-asan.log
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-linux-asan
+          path: |
+            configure-asan.log
+            ctest-asan.log
+          if-no-files-found: ignore
