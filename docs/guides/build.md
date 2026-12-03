@@ -236,4 +236,4 @@ CONFIG，缺 `protobuf::libprotobuf` 时回退 MODULE（发行版开发包）；
 doxygen Doxyfile          # 输出到 docs/api/，不入版本控制
 ```
 
-`Doxyfile` 只扫描 `include/firefly`，`WARN_AS_ERROR=YES`：文档告警即失败。注释规范见 [documentation.md](documentation.md) 第三步。门禁镜像固定在 Ubuntu 24.04（Doxygen 1.9.x 基线），版本漂移会先于文档生成失败。
+`Doxyfile` 只扫描 `include/firefly`，`WARN_AS_ERROR=YES`：文档告警即失败，本地跑一次就能看到第一条问题。CI 侧为了不必一轮一条地修，会先关掉「立即中止」跑完整轮，把全部告警逐条打成注记再整体失败；判定标准不变。注释规范见 [documentation.md](documentation.md) 第三步。门禁镜像固定在 Ubuntu 24.04（Doxygen 1.9.x 基线），版本漂移会先于文档生成失败。
