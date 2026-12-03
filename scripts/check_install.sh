@@ -149,9 +149,12 @@ build_and_run "$WORK/subdir-firefly" "add_subdirectory + BUILD_TESTING=OFF" "$ON
   -DFIREFLY_TARGET=firefly
 
 # BUILD_TESTING=OFF 的两个可观察结论：不查 protoc、不注册测试。
+# 只认 Firefly 自己的缓存项 `PROTOC_EXE:<TYPE>=`。裸 `grep PROTOC_EXE` 会命中
+# CMake 自带 FindProtobuf 写入的 `Protobuf_PROTOC_EXECUTABLE`（名称里含
+# PROTOC_EXE 子串），走系统包的 Linux 环境因此把已通过的构建判成失败。
 subdir_build="$WORK/subdir-firefly"
-if grep -q "PROTOC_EXE" "$subdir_build/CMakeCache.txt"; then
-  die "BUILD_TESTING=OFF 仍查找了 protoc（CMakeCache 出现 PROTOC_EXE）"
+if grep -qE '^PROTOC_EXE:[^=]+=' "$subdir_build/CMakeCache.txt"; then
+  die "BUILD_TESTING=OFF 仍查找了 protoc（CMakeCache 出现 PROTOC_EXE:<TYPE>=）"
 fi
 tests_count="$(ctest --test-dir "$(win "$subdir_build")" -N 2>/dev/null | grep -cE '^ *Test #[0-9]+' || true)"
 [ "$tests_count" -eq 0 ] || die "BUILD_TESTING=OFF 仍注册了 $tests_count 个测试"
