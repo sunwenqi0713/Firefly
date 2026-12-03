@@ -160,6 +160,7 @@ class Writer : public WriterBase {
   }
 
   /// @brief 是否已成功 Init() 且未 Shutdown()。
+  /// @return 可用状态为 true；未初始化或已关停为 false。
   bool IsInit() const override { return init_; }
 
  private:

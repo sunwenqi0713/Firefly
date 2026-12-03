@@ -185,6 +185,8 @@ class Client : public ClientBase {
   /// @brief 同步发起一次请求，按值传入并在内部拷贝一次。
   /// @param[in] request 请求消息。
   /// @param[in] timeout 端到端预算，含义与返回码见接收 shared_ptr 的重载。
+  /// @return 调用结果；成功时 value 为响应消息，失败时 code 指示
+  ///         kTimeout、kServiceNotFound、kTransport 等具体原因。
   ResultType SendRequest(
       const Request& request,
       const std::chrono::milliseconds& timeout = std::chrono::milliseconds(5000)) {
@@ -289,6 +291,7 @@ class Client : public ClientBase {
   /// @brief 异步发起一次请求，按值传入并在内部拷贝一次。
   /// @param[in] request 请求消息。
   /// @param[in] timeout 端到端预算，含义与返回码见接收 shared_ptr 的重载。
+  /// @return 可取消的句柄；取消语义见 RequestHandle::Cancel()。
   RequestHandle AsyncSendRequest(
       const Request& request,
       std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) {

@@ -143,6 +143,7 @@ class Reader : public ReaderBase {
   bool Empty() const override { return detail::ReaderEmpty(impl_.get()); }
 
   /// @brief 自上次清空后是否收到过消息。
+  /// @return 收到过至少一条消息后为 true，直到 ClearData() 重置。
   bool HasReceived() const override {
     return detail::ReaderHasReceived(impl_.get());
   }
@@ -177,6 +178,7 @@ class Reader : public ReaderBase {
   }
 
   /// @brief 是否已成功 Init() 且未 Shutdown()。
+  /// @return 可用状态为 true；未初始化或已关停为 false。
   bool IsInit() const override { return init_; }
 
   // ---------- Observe 模式 ----------

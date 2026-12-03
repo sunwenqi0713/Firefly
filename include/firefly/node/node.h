@@ -137,7 +137,8 @@ inline ErrorCode ValidateQos(const QosProfile& qos) {
 /// @param[in] key          对象名（通道名或服务名）。
 /// @param[in] code         失败原因码。
 /// @param[in] impl_message 实现层给出的细节；为空时用占位文案替代。
-/// @return 形如 `CreateWriter[channel='x']: <细节> (code=kInvalidName)` 的字符串。
+/// @return 形如 `CreateWriter[channel='x']: 细节 (code=kInvalidName)` 的字符串，
+///         其中「细节」为实现层给出的信息，为空时用占位文案。
 inline std::string CreateFailMessage(const char* op, const std::string& key,
                                      ErrorCode code,
                                      const std::string& impl_message) {
@@ -176,11 +177,11 @@ inline std::string CreateFailMessage(const char* op, const std::string& key,
  */
 class Node {
  public:
-  friend Result<std::unique_ptr<Node>> CreateNode(const std::string&,
-                                                  const std::string&);
+  friend Result<std::unique_ptr<Node>> CreateNode(const std::string& node_name,
+                                                  const std::string& name_space);
   friend Result<std::unique_ptr<Node>> CreateNode(
-      const std::string&, const std::string&,
-      const std::shared_ptr<detail::InjectionContext>&);
+      const std::string& node_name, const std::string& name_space,
+      const std::shared_ptr<detail::InjectionContext>& ctx);
 
   /**
    * @brief 析构节点。
@@ -191,9 +192,11 @@ class Node {
   virtual ~Node();
 
   /// @brief 取节点名。
+  /// @return 创建节点时传入的节点名，生命周期与节点一致。
   const std::string& Name() const { return node_name_; }
 
   /// @brief 取命名空间。
+  /// @return 创建节点时传入的命名空间；未指定时为空串。
   const std::string& NameSpace() const { return name_space_; }
 
   // ---------------- 发布 / 订阅 ----------------

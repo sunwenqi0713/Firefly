@@ -150,18 +150,24 @@ struct Result {
   }
 
   /// @brief 取 value 的指针，仅为简化迁移；调用前必须先判 bool。
+  /// @return 指向 value 的指针；失败时 value 未定义，调用前须判 bool。
   T* operator->() noexcept { return &value; }
   /// @brief 取 value 的只读指针，仅为简化迁移；调用前必须先判 bool。
+  /// @return 指向 value 的只读指针；失败时 value 未定义，调用前须判 bool。
   const T* operator->() const noexcept { return &value; }
   /// @brief 取 value 的引用，仅为简化迁移；调用前必须先判 bool。
+  /// @return value 的引用；失败时 value 未定义，调用前须判 bool。
   T& operator*() noexcept { return value; }
   /// @brief 取 value 的只读引用，仅为简化迁移；调用前必须先判 bool。
+  /// @return value 的只读引用；失败时 value 未定义，调用前须判 bool。
   const T& operator*() const noexcept { return value; }
 
   /// @deprecated 仅用于兼容旧写法 `if (r == nullptr)`，改用 `if (!r)`。
+  /// @return 失败时为 true。
   [[deprecated("compare Result via operator bool: if (!r)")]]
   bool operator==(std::nullptr_t) const noexcept { return code != ErrorCode::kOk; }
   /// @deprecated 仅用于兼容旧写法 `if (r != nullptr)`，改用 `if (r)`。
+  /// @return 成功时为 true。
   [[deprecated("compare Result via operator bool: if (r)")]]
   bool operator!=(std::nullptr_t) const noexcept { return code == ErrorCode::kOk; }
 };
@@ -181,9 +187,11 @@ struct Result<void> {
   explicit operator bool() const noexcept { return code == ErrorCode::kOk; }
 
   /// @deprecated 仅用于兼容旧写法 `if (r == nullptr)`，改用 `if (!r)`。
+  /// @return 失败时为 true。
   [[deprecated("compare Result via operator bool: if (!r)")]]
   bool operator==(std::nullptr_t) const noexcept { return code != ErrorCode::kOk; }
   /// @deprecated 仅用于兼容旧写法 `if (r != nullptr)`，改用 `if (r)`。
+  /// @return 成功时为 true。
   [[deprecated("compare Result via operator bool: if (r)")]]
   bool operator!=(std::nullptr_t) const noexcept { return code == ErrorCode::kOk; }
 };
@@ -209,12 +217,15 @@ struct ServiceResult {
   }
 
   /// @brief 取 response 的指针，仅为简化迁移；调用前必须先判 bool。
+  /// @return 指向 response 的指针；失败时为空指针。
   Response* operator->() const noexcept { return response.get(); }
 
   /// @deprecated 仅用于兼容旧写法 `if (r == nullptr)`，改用 `if (!r)`。
+  /// @return 失败时为 true。
   [[deprecated("compare ServiceResult via operator bool: if (!r)")]]
   bool operator==(std::nullptr_t) const noexcept { return !static_cast<bool>(*this); }
   /// @deprecated 仅用于兼容旧写法 `if (r != nullptr)`，改用 `if (r)`。
+  /// @return 成功且携带响应体时为 true。
   [[deprecated("compare ServiceResult via operator bool: if (r)")]]
   bool operator!=(std::nullptr_t) const noexcept { return static_cast<bool>(*this); }
 };
