@@ -237,3 +237,5 @@ doxygen Doxyfile          # 输出到 docs/api/，不入版本控制
 ```
 
 `Doxyfile` 只扫描 `include/firefly`，`WARN_AS_ERROR=YES`：文档告警即失败，本地跑一次就能看到第一条问题。CI 侧为了不必一轮一条地修，会先关掉「立即中止」跑完整轮，把全部告警逐条打成注记再整体失败；判定标准不变。注释规范见 [documentation.md](documentation.md) 第三步。门禁镜像固定在 Ubuntu 24.04（Doxygen 1.9.x 基线），版本漂移会先于文档生成失败。
+
+门禁只依赖 doxygen 本身，不需要 Graphviz：`Doxyfile` 显式写了 `HAVE_DOT=NO`。这一项不能省——官方 1.9.8 的默认是 `NO`，Ubuntu 24.04 的 doxygen 包却按 `YES` 走，同一个配置文件在本地与门禁上行为不同；后者没装 `dot` 时，每个类图都会报 `Problems running dot: exit code=127`，被当成文档告警让门禁失败。代价是不生成 dot 渲染的继承/协作图，HTML 的分类与索引不受影响。要恢复类图，需在本地与门禁两侧都安装 graphviz，再把这一项改成 `YES`。
