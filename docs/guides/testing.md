@@ -108,6 +108,8 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 | 现象 | 先查 |
 | --- | --- |
 | 链接到非预期后端 | 配置日志的 `NNG backend ENABLED/DISABLED` |
+| Windows 上用例秒退、`ctest` 一片红但看不到任何断言 | 测试进程找不到依赖 DLL（`0xc0000135`）：`VCPKG_APPLOCAL_DEPS=OFF` 时不把 DLL 拷到产物旁，需把 `vcpkg_installed/<triplet>/debug/bin` 加进 `PATH` |
+| 全新构建目录一配置就失败：`Could not find PROTOC_EXE` | 关掉 NNG 不等于关掉 Protobuf；新目录必须显式给依赖来源（vcpkg toolchain 或 `CMAKE_PREFIX_PATH`） |
 | 契约用例在 OFF 构建下 SegFault | 是否在同一构建目录切换过 `CMAKE_PREFIX_PATH`（EV2），换全新目录 |
 | 跨进程用例偶发缺 `*_OK` | 是否 `-j6` 高负载（EV1）；单跑 `-R '^cross_'` 复现 |
 | 发现相关用例串扰 | 是否漏了 `RESOURCE_LOCK firefly_registry_port` |

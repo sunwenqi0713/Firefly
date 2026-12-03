@@ -61,6 +61,21 @@ jobs:
         shell: bash
         run: bash scripts/check_header_deps.sh build
 
+      # VCPKG_APPLOCAL_DEPS=OFF 时不把依赖 DLL 拷到产物旁，测试进程必须在 PATH
+      # 里找到 vcpkg 的 bin（x64-windows 的 Debug 依赖落在 debug/bin）。
+      # 缺这一步时用例在启动阶段就以 0xc0000135 退出，看起来像断言失败。
+      - name: 注入依赖 DLL 路径
+        shell: bash
+        run: |
+          # 写进 PATH 时用 Windows 形式（反斜杠），避免混用分隔符影响 DLL 搜索。
+          for d in "$GITHUB_WORKSPACE/build/vcpkg_installed/$VCPKG_TRIPLET/debug/bin" \
+                   "$GITHUB_WORKSPACE/build/vcpkg_installed/$VCPKG_TRIPLET/bin"; do
+            if [ -d "$d" ]; then
+              printf '%s\n' "$d" | tr '/' '\\' >> "$GITHUB_PATH"
+            fi
+          done
+          cat "$GITHUB_PATH"
+
       - name: 全量测试
         shell: bash
         run: |
@@ -71,17 +86,38 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          # 关掉 NNG 不等于关掉 Protobuf：这一步是全新构建目录，必须显式给依赖
+          # 来源（toolchain + 复用 ON 的 installed 前缀），否则 find_program(PROTOC_EXE)
+          # 直接失败。$GITHUB_WORKSPACE 是反斜杠形式，cmake -D 里要换成正斜杠。
+          installed="$(printf '%s' "$GITHUB_WORKSPACE" | tr '\\' '/')/build/vcpkg_installed"
           cmake -S . -B build-no-nng -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows \
+            -DVCPKG_INSTALLED_DIR="$installed" \
+            -DCMAKE_BUILD_TYPE=Debug -DVCPKG_APPLOCAL_DEPS=OFF \
             -DFIREFLY_WITH_NNG=OFF \
             -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE 2>&1 | tee configure-off.log
           grep -q "NNG backend DISABLED" configure-off.log
           cmake --build build-no-nng --parallel
+          # 依赖前缀里有 nng（manifest 统一安装），靠 DISABLE_FIND_PACKAGE_nng 才不引入；
+          # 因此加一条断言：OFF 的构建图里不该出现任何 nng 引用。
+          if grep -aq "nng" build-no-nng/build.ninja; then
+            echo "OFF 构建仍引用 nng："
+            grep -a -m5 "nng" build-no-nng/build.ninja
+            exit 1
+          fi
           ctest --test-dir build-no-nng --output-on-failure
 
       - name: 安装与下游消费门禁
         shell: bash
         run: bash scripts/check_install.sh --on-build build --off-build build-no-nng --skip-off
+
+      # 失败时把关键行打成注记：运行页的 Annotations 公开可读，不必下载
+      # 需要认证的 artifact 才能看到首错。
+      - name: 暴露首错
+        if: failure()
+        shell: bash
+        run: bash scripts/ci_annotate.sh ctest-windows.log configure-off.log build/configure-on.log
 
       - name: 上传日志
         if: always()
@@ -125,20 +161,42 @@ jobs:
 
       - name: 网络后端 OFF（内存）
         run: |
+          set -o pipefail
+          # 关掉 NNG 不等于关掉 Protobuf：这一步是全新构建目录，必须显式给依赖来源
+          # （toolchain + 复用 ON 的 installed 前缀），否则 find_program(PROTOC_EXE) 失败。
           cmake -S . -B build-no-nng -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DFIREFLY_WITH_NNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE
-          cmake --build build-no-nng --parallel 4
-          ctest --test-dir build-no-nng --output-on-failure
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_INSTALLED_DIR="$GITHUB_WORKSPACE/build/vcpkg_installed" \
+            -DFIREFLY_WITH_NNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE \
+            2>&1 | tee configure-off.log
+          grep -q "NNG backend DISABLED" configure-off.log
+          cmake --build build-no-nng --parallel 4 2>&1 | tee build-off.log
+          # 依赖前缀里有 nng（manifest 统一安装），靠 DISABLE_FIND_PACKAGE_nng 才不引入；
+          # 因此加一条断言：OFF 的构建图里不该出现任何 nng 引用。
+          if grep -aq "nng" build-no-nng/build.ninja; then
+            echo "OFF 构建仍引用 nng："
+            grep -a -m5 "nng" build-no-nng/build.ninja
+            exit 1
+          fi
+          ctest --test-dir build-no-nng --output-on-failure 2>&1 | tee ctest-off.log
 
       - name: 安装与下游消费门禁
         run: bash scripts/check_install.sh --on-build build --skip-off
+
+      - name: 暴露首错
+        if: failure()
+        run: bash scripts/ci_annotate.sh configure-off.log build-off.log ctest-off.log ctest-linux.log
 
       - name: 上传日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: logs-linux-vcpkg
-          path: ctest-linux.log
+          path: |
+            ctest-linux.log
+            configure-off.log
+            build-off.log
+            ctest-off.log
           if-no-files-found: ignore
 
   linux-system:
@@ -166,7 +224,11 @@ jobs:
           ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-system.log
 
       - name: 安装与下游消费门禁
-        run: bash scripts/check_install.sh --on-build build --skip-off
+        run: bash scripts/check_install.sh --on-build build --skip-off 2>&1 | tee install-gate.log
+
+      - name: 暴露首错
+        if: failure()
+        run: bash scripts/ci_annotate.sh configure-system.log ctest-system.log install-gate.log
 
       - name: 上传日志
         if: always()
@@ -176,6 +238,7 @@ jobs:
           path: |
             configure-system.log
             ctest-system.log
+            install-gate.log
           if-no-files-found: ignore
 
   linux-sanitizers:
