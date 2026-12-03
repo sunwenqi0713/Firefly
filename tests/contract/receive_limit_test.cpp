@@ -7,11 +7,14 @@
 //   2) 恰好等于上限的帧不受影响（NNG 的语义是「大于才丢」）。
 //   3) 连续超限之后端点仍然健康：后续合法帧能重新收到（连接被重置时由
 //      sub0 自动重连，用例用重试循环等它恢复）。
+//   4) 判定按「进入回调的载荷尺寸」做，不只看计数：探路重试阶段迟到的合法帧
+//      会改变计数，但不会改变尺寸，因此不会把断言打成偶发失败。
 //
 // 为了让"pub/sub 首帧在订阅端连上之前会丢"不干扰判定，先用便宜的小帧确认
 // 链路通了，再做上限判定。
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -92,11 +95,15 @@ int main() {
   auto node = firefly::CreateNode("receive_limit_node").value;
   if (!node) return 5;
   std::atomic<int> received{0};
+  std::atomic<int> over_limit{0};
   std::atomic<long long> last_seq{0};
   auto reader = node->CreateReader<Chatter>(
       channel,
       [&](const firefly::MessageContext&,
           const std::shared_ptr<const Chatter>& msg) {
+        if (PayloadSize(*msg) > firefly::kMaxPayloadBytes) {
+          over_limit.fetch_add(1);
+        }
         last_seq.store(msg->seq());
         received.fetch_add(1);
         return CallbackResult::kOk;
@@ -128,17 +135,37 @@ int main() {
   }
   if (received.load() == before_at_limit) return 9;
 
+  // 上面是「先发后查」的重试循环：首帧稍慢就会多发几帧 at_limit，它们还在管道里。
+  // 等在途帧落定（连续 500ms 没有新增）再取基线，否则它们的迟到会让后面
+  // 「超限帧没有到达回调」的计数断言偶发失败。
+  int stable = received.load();
+  int quiet_rounds = 0;
+  for (int attempt = 0; attempt < 100 && quiet_rounds < 25; ++attempt) {
+    std::this_thread::sleep_for(20ms);
+    const int now = received.load();
+    if (now == stable) {
+      ++quiet_rounds;
+    } else {
+      stable = now;
+      quiet_rounds = 0;
+    }
+  }
+
   // 超出一个字节：连续 5 帧都应在传输层被丢弃。
   const Chatter over = SizedChatter(firefly::kMaxPayloadBytes + 1);
   if (PayloadSize(over) != firefly::kMaxPayloadBytes + 1) return 10;
   const std::string over_bytes = over.SerializeAsString();
-  const int before_over = received.load();
+  const int before_over = stable;
+  const std::uint64_t recv_before = reader->Stats().recv;
   for (int i = 0; i < 5; ++i) SendFrame(pub_sock, over_bytes);
   std::this_thread::sleep_for(500ms);
-  if (received.load() != before_over) return 11;   // 一帧都不该到达回调
+  // 直接断言不变式：超过上限的载荷一帧都不该进入回调。这比「计数没增加」更准，
+  // 计数还会被合法帧的迟到干扰，而载荷尺寸不会。
+  if (over_limit.load() != 0) return 11;
+  if (received.load() != before_over) return 12;
   // 关键：Core 的接收守卫没看到它们 —— 丢弃发生在传输层、在分配之前。
-  if (reader->Stats().oversize != 0) return 12;
-  if (reader->Stats().recv != static_cast<std::uint64_t>(before_over)) return 13;
+  if (reader->Stats().oversize != 0) return 13;
+  if (reader->Stats().recv != recv_before) return 14;
 
   // 连续超限之后仍能恢复：合法帧重新可达（必要时等 sub0 重连）。
   const Chatter after = [] {
@@ -153,8 +180,8 @@ int main() {
     std::this_thread::sleep_for(20ms);
     recovered = last_seq.load() == 42;
   }
-  if (!recovered) return 14;
-  if (reader->Stats().oversize != 0) return 15;
+  if (!recovered) return 15;
+  if (reader->Stats().oversize != 0) return 16;
 
   reader->Shutdown();
   registry->Unregister(record_id);

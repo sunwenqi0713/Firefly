@@ -94,15 +94,26 @@ std::shared_ptr<InjectionContext> MakeContext(const std::string& backend) {
 
 // 连接就绪与尺寸无关，但 PUB/SUB 在订阅端连上之前会丢消息，而本文件的断言
 // 依赖"收没收到"。先用便宜的小消息确认链路通了，再做尺寸判定，避免把
-// "首帧丢失"误判成尺寸问题。成功后再静置一小段时间，把重试期间发出的
-// 小消息全部排空，后续计数才不会把滞留帧算进来。
+// "首帧丢失"误判成尺寸问题。返回前等到"连续一段时间没有新增"：重试期间发出
+// 的小消息必须全部落定，否则后面用 recv 相等判定的用例会偶发失败。
 bool WarmUp(firefly::Writer<Chatter>* writer, firefly::Reader<Chatter>* reader) {
   for (int attempt = 0; attempt < 100; ++attempt) {
     Chatter warm;
     warm.set_seq(-1);
     writer->Write(warm);
     if (reader->Stats().recv >= 1) {
-      std::this_thread::sleep_for(150ms);
+      std::uint64_t stable = reader->Stats().recv;
+      int quiet_rounds = 0;
+      for (int round = 0; round < 100 && quiet_rounds < 15; ++round) {
+        std::this_thread::sleep_for(20ms);
+        const std::uint64_t now = reader->Stats().recv;
+        if (now == stable) {
+          ++quiet_rounds;
+        } else {
+          stable = now;
+          quiet_rounds = 0;
+        }
+      }
       return true;
     }
     std::this_thread::sleep_for(20ms);
