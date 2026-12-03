@@ -100,10 +100,12 @@ jobs:
           grep -q "NNG backend DISABLED" configure-off.log
           cmake --build build-no-nng --parallel
           # 依赖前缀里有 nng（manifest 统一安装），靠 DISABLE_FIND_PACKAGE_nng 才不引入；
-          # 因此加一条断言：OFF 的构建图里不该出现任何 nng 引用。
-          if grep -aq "nng" build-no-nng/build.ninja; then
-            echo "OFF 构建仍引用 nng："
-            grep -a -m5 "nng" build-no-nng/build.ninja
+          # 因此加一条断言：OFF 的构建图里不该有 nng 的链接输入。
+          # 只认 -lnng / nng.lib / libnng.*：构建目录名 build-no-nng 会出现在每条
+          # 绝对路径里，用裸 grep "nng" 必然误命中。
+          if grep -aEq -- '(-lnng([^A-Za-z0-9_]|$)|nng\.lib|libnng\.)' build-no-nng/build.ninja; then
+            echo "::error::OFF 构建仍引用 nng（构建图命中 -lnng / nng.lib / libnng.*）"
+            grep -aE -m5 -- '(-lnng([^A-Za-z0-9_]|$)|nng\.lib|libnng\.)' build-no-nng/build.ninja
             exit 1
           fi
           ctest --test-dir build-no-nng --output-on-failure
@@ -172,10 +174,12 @@ jobs:
           grep -q "NNG backend DISABLED" configure-off.log
           cmake --build build-no-nng --parallel 4 2>&1 | tee build-off.log
           # 依赖前缀里有 nng（manifest 统一安装），靠 DISABLE_FIND_PACKAGE_nng 才不引入；
-          # 因此加一条断言：OFF 的构建图里不该出现任何 nng 引用。
-          if grep -aq "nng" build-no-nng/build.ninja; then
-            echo "OFF 构建仍引用 nng："
-            grep -a -m5 "nng" build-no-nng/build.ninja
+          # 因此加一条断言：OFF 的构建图里不该有 nng 的链接输入。
+          # 只认 -lnng / nng.lib / libnng.*：构建目录名 build-no-nng 会出现在每条
+          # 绝对路径里，用裸 grep "nng" 必然误命中。
+          if grep -aEq -- '(-lnng([^A-Za-z0-9_]|$)|nng\.lib|libnng\.)' build-no-nng/build.ninja; then
+            echo "::error::OFF 构建仍引用 nng（构建图命中 -lnng / nng.lib / libnng.*）"
+            grep -aE -m5 -- '(-lnng([^A-Za-z0-9_]|$)|nng\.lib|libnng\.)' build-no-nng/build.ninja
             exit 1
           fi
           ctest --test-dir build-no-nng --output-on-failure 2>&1 | tee ctest-off.log
