@@ -79,6 +79,8 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 
 各对端口互不重叠，因此不加共享锁；`interop_helper` 提供 8 个模式供用例组合调用。用例总数由 `scripts/verify.sh` 从 CTest 注册表读取（`-N -R '^cross_'`），新增用例不需要改脚本。
 
+屏障等待上限 60 秒；但被等待的进程若在打出 `*_READY` 之前就退出（典型是加载失败，Windows 上缺依赖 DLL 即 `0xc0000135`），脚本立刻以非 0 结束并报出退出码，不再等满 60 秒——否则一次「所有用例都没起来」的失败要白烧 2 分钟（7 组 × 60 秒 ÷ `-j4` 两轮），日志里还看不出原因。
+
 **失败处置**：`cross_pubsub_legacy_to_new` 在并行高负载下可能因 follower registry REQ 3 秒超时而缺 `LEGACY_PUB_OK`（见 [known-gaps.md](../architecture/known-gaps.md) EV1）。`verify.sh` 只对这类失败做最多 3 次有限重试并留日志。**不得**通过放宽断言、加大超时或删除用例让流水变绿。
 
 ## 7. 安装与消费门禁
