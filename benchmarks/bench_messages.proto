@@ -1,0 +1,26 @@
+// 基准工具的独立消息定义：不与 tests/support 共用，这样 FIREFLY_BUILD_BENCHMARKS
+// 打开时不必同时开启 BUILD_TESTING。
+syntax = "proto3";
+
+package firefly.bench;
+
+message BenchMessage {
+  // 发布侧单调递增，接收侧用来算区间内丢失条数。
+  uint64 seq = 1;
+  // 填充到目标尺寸的负载（序列化后总大小 ≈ payload.size() + 固定开销）。
+  bytes payload = 2;
+  // 发送时刻（steady_clock 纳秒）。仅用于同机测量，跨机时钟不可比。
+  uint64 sent_ns = 3;
+}
+
+// RPC 场景：服务端原样回显，负载与序号都带回来，避免"空响应"低估成本。
+message EchoRequest {
+  uint64 seq = 1;
+  bytes payload = 2;
+  uint64 sent_ns = 3;
+}
+
+message EchoResponse {
+  uint64 seq = 1;
+  bytes payload = 2;
+}

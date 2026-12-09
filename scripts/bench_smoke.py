@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""基准工具的结构 smoke：只验证能跑通、样本非空、JSON 字段完整。
+
+覆盖 pubsub 与 rpc 两个工具；rpc 额外校验"调用数 = ok + timeout + error"
+与"延迟样本数 = ok"，这两条最容易在改动统计口径时被写错。
+
+不设性能阈值。阈值需要固定机器与 Release 构建的多轮数据才能定，
+在那之前把绝对数字写进 CI 只会制造随机红灯。
+"""
+
+import json
+import subprocess
+import sys
+
+
+def run(exe, args):
+    proc = subprocess.run(
+        [exe] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", errors="replace"))
+        raise SystemExit("bench exited with {}: {}".format(
+            proc.returncode, " ".join(args)))
+    try:
+        return json.loads(proc.stdout.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(proc.stdout.decode("utf-8", errors="replace"))
+        raise SystemExit("bench output is not valid JSON: {}".format(exc))
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit("bench smoke: " + message)
+
+
+def check(doc, expected_subscribers, expected_rate):
+    require(doc.get("tool") == "bench_pubsub", "unexpected tool name")
+    require(doc.get("schema") == 1, "unexpected schema version")
+    env = doc.get("env", {})
+    require(env.get("backend") in ("nng", "memory"), "missing backend")
+    require(env.get("os"), "missing os")
+    require(env.get("cores", 0) > 0, "missing core count")
+    params = doc.get("params", {})
+    require(params.get("rate") == expected_rate, "rate not echoed")
+    subs = doc.get("subscribers", [])
+    require(len(subs) == expected_subscribers,
+            "expected {} subscribers, got {}".format(expected_subscribers,
+                                                     len(subs)))
+    result = doc.get("result", {})
+    require(result.get("sent", 0) > 0, "no message was sent")
+    require(result.get("accepted", 0) > 0, "nothing was accepted")
+    require(result.get("window_s", 0) > 0, "empty sampling window")
+    received = sum(s.get("received", 0) for s in subs)
+    require(received > 0, "no subscriber received a message")
+    for sub in subs:
+        require(sub.get("drop_rate", 0.0) >= 0.0, "negative drop rate")
+        require(sub.get("last_seq", 0) >= sub.get("first_seq", 0),
+                "sequence went backwards")
+    resources = doc.get("resources", {})
+    require(resources.get("after", {}).get("valid") is True,
+            "resource sampling is unavailable")
+    require(resources["after"].get("threads", 0) > 0, "no threads sampled")
+    return received
+
+
+def check_rpc(doc):
+    require(doc.get("tool") == "bench_rpc", "unexpected tool name")
+    require(doc.get("schema") == 1, "unexpected schema version")
+    env = doc.get("env", {})
+    require(env.get("backend") in ("nng", "memory"), "missing backend")
+    params = doc.get("params", {})
+    result = doc.get("result", {})
+    require(result.get("calls", 0) > 0, "no call was attempted")
+    require(result["calls"] ==
+            result.get("ok", 0) + result.get("timeout", 0) + result.get("error", 0),
+            "outcome counters do not add up")
+    require(result.get("ok", 0) > 0, "every call failed")
+    require(result.get("qps", 0) > 0, "no successful throughput")
+    latency = result.get("latency_us", {})
+    require(latency.get("samples") == result.get("ok"),
+            "latency samples != successful calls")
+    require(latency.get("p99", 0) >= latency.get("p50", 0),
+            "latency percentiles out of order")
+    require(params.get("restart") is False, "smoke must not restart")
+    resources = doc.get("resources", {})
+    require(resources.get("after", {}).get("valid") is True,
+            "resource sampling is unavailable")
+    return result["ok"]
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("usage: bench_smoke.py <firefly_bench_pubsub> <firefly_bench_rpc>",
+              file=sys.stderr)
+        return 2
+    pubsub_exe, rpc_exe = sys.argv[1], sys.argv[2]
+    common = ["--size", "64", "--duration", "1", "--warmup", "0.2"]
+
+    single = run(pubsub_exe, ["--rate", "500"] + common)
+    received = check(single, 1, 500)
+    print("bench smoke: single subscriber received {} messages".format(received))
+
+    multi = run(pubsub_exe, ["--rate", "1000", "--subscribers", "2", "--slow", "1"]
+                + common)
+    received = check(multi, 2, 1000)
+    print("bench smoke: two subscribers received {} messages".format(received))
+
+    calls = check_rpc(run(rpc_exe, ["--clients", "2", "--calls", "50",
+                                   "--size", "64"]))
+    print("bench smoke: {} rpc calls succeeded".format(calls))
+
+    print("bench smoke OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

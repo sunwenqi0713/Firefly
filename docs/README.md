@@ -30,6 +30,7 @@
 | --- | --- | --- |
 | [build.md](guides/build.md) | 依赖、target 拓扑、开关、验证命令 | 构建 owner |
 | [testing.md](guides/testing.md) | 测试分组、契约矩阵、跨进程互测、故障排查 | 测试 owner |
+| [benchmarks.md](guides/benchmarks.md) | 性能与资源基线的构建、口径、矩阵与留档 | 性能 owner |
 | [adding-backend.md](guides/adding-backend.md) | 接入新后端的实现面与红线 | Core owner |
 | [releasing.md](guides/releasing.md) | 版本策略、tag 规范、Releases 模板 | 发布 owner |
 | [documentation.md](guides/documentation.md) | 文档分层、Doxygen 规范、维护规则 | 文档 owner |

@@ -5,6 +5,10 @@
 # 无 NNG 验证目录（OFF 构建与独立依赖前缀，由 scripts/verify.sh 重建）
 /build-mem/
 /build-no-nng/
+# 基线与一次性验证目录（bench 产物、最小配置验证）
+/build-bench/
+/build-min/
+/build-bench-only/
 
 # 生成的 API 文档（Doxygen 产物，由 CI 生成，不入库）
 /docs/api/

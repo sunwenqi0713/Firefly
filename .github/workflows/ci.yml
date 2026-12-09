@@ -53,7 +53,8 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_TARGET_TRIPLET=x64-windows \
             -DCMAKE_BUILD_TYPE=Debug -DVCPKG_APPLOCAL_DEPS=OFF \
-            -DFIREFLY_WITH_NNG=ON 2>&1 | tee configure-on.log
+            -DFIREFLY_WITH_NNG=ON -DFIREFLY_BUILD_BENCHMARKS=ON \
+            2>&1 | tee configure-on.log
           grep -q "NNG backend ENABLED" configure-on.log
           cmake --build build --parallel
 
@@ -222,7 +223,8 @@ jobs:
         run: |
           set -o pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DFIREFLY_WITH_NNG=ON 2>&1 | tee configure-system.log
+            -DFIREFLY_WITH_NNG=ON -DFIREFLY_BUILD_BENCHMARKS=ON \
+            2>&1 | tee configure-system.log
           grep -E "NNG backend ENABLED" configure-system.log
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-system.log

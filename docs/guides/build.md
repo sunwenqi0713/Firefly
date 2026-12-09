@@ -78,6 +78,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 | --- | --- | --- | --- |
 | `FIREFLY_WITH_NNG` | `ON` | `find_package(nng CONFIG REQUIRED)`，构建 `firefly_nng*`，默认注入 NNG | **不调用** `find_package(nng)`；默认注入内存后端；跳过直接依赖 NNG 的测试与示例 |
 | `BUILD_TESTING` | `ON` | 生成测试、契约用例与两个示例（示例复用 `tests/support` 的 proto） | **不查找 `protoc`**，不生成 `test_messages`、测试与示例，只产出 `firefly` / `firefly_core` / `firefly_nng` 三个库 |
+| `FIREFLY_BUILD_BENCHMARKS` | `OFF` | 生成 `firefly_bench_*` 与独立的 `bench_messages`；开启时会查找 `protoc`。`BUILD_TESTING` 同时开启时注册 `bench_smoke` | 不生成任何基准目标，也不查找 `protoc`（除非 `BUILD_TESTING=ON`）。详见 [benchmarks.md](benchmarks.md) |
 
 配置日志必须出现对应一行，这是排查「链接到了预期后端之外的东西」的第一判据：
 

@@ -15,6 +15,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # FIREFLY_WITH_NNG=OFF 时不调用 find_package(nng)，不编译任何 NNG 源文件。
 # ---------------------------------------------------------------------------
 option(FIREFLY_WITH_NNG "Build the NNG transport and discovery backend" ON)
+# 基准工具默认关闭：它们只在需要采基线时构建，不进普通消费者与安装包。
+option(FIREFLY_BUILD_BENCHMARKS "Build throughput/latency benchmark tools" OFF)
 
 # Protobuf 查找：CONFIG → MODULE 回退，以 protobuf::libprotobuf 为唯一成功判据。
 # 与安装包配置共用 cmake/FireflyFindProtobuf.cmake，避免两处判定漂移。
@@ -201,6 +203,16 @@ firefly_assert_public_includes(firefly_nng)
 # 只产出库。协议生成的 test_messages 也一并只在开启测试时构造。
 include(CTest)
 
+# 测试与基准工具各自需要 protoc；两者都关时不要求安装 protoc。
+# 查找放在两处共用，避免"测试能找到、基准找不到"的配置漂移。
+if(BUILD_TESTING OR FIREFLY_BUILD_BENCHMARKS)
+  find_program(PROTOC_EXE protoc HINTS
+      "${CMAKE_CURRENT_BINARY_DIR}/vcpkg_installed/x64-windows/tools/protobuf")
+  if(NOT PROTOC_EXE)
+    find_program(PROTOC_EXE NAMES protoc REQUIRED)
+  endif()
+endif()
+
 if(BUILD_TESTING)
 
 # 零泄漏脚本化验收：公共头不得 include nng/*_impl.h/discovery
@@ -230,11 +242,6 @@ add_test(NAME header_check COMMAND firefly_header_check)
 # 端到端测试：先由 protoc 生成测试消息代码
 set(TEST_MESSAGES_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/test_messages.proto")
 set(TEST_MESSAGES_OUT "${CMAKE_CURRENT_BINARY_DIR}/tests/gen")
-find_program(PROTOC_EXE protoc HINTS
-    "${CMAKE_CURRENT_BINARY_DIR}/vcpkg_installed/x64-windows/tools/protobuf")
-if(NOT PROTOC_EXE)
-  find_program(PROTOC_EXE NAMES protoc REQUIRED)
-endif()
 
 add_custom_command(
     OUTPUT ${TEST_MESSAGES_OUT}/test_messages.pb.cc
@@ -490,6 +497,79 @@ add_executable(firefly_rpc_example examples/rpc_calculator.cpp)
 target_link_libraries(firefly_rpc_example PRIVATE firefly test_messages)
 
 endif()  # BUILD_TESTING
+
+# ---------------- 基准工具（FIREFLY_BUILD_BENCHMARKS=ON） ----------------
+# 3.1 的性能基线：工具用独立 proto，避免"开基准就必须开测试"。
+# 每个工具输出一行 JSON（含环境元数据），参数扫描与汇总交给脚本，
+# 这样单次运行可复现，换阈值也不用改 C++。
+if(FIREFLY_BUILD_BENCHMARKS)
+  execute_process(COMMAND git rev-parse --short HEAD
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      OUTPUT_VARIABLE FIREFLY_GIT_COMMIT
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET)
+  if(NOT FIREFLY_GIT_COMMIT)
+    set(FIREFLY_GIT_COMMIT "unknown")
+  endif()
+
+  set(BENCH_MESSAGES_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/bench_messages.proto")
+  set(BENCH_MESSAGES_OUT "${CMAKE_CURRENT_BINARY_DIR}/benchmarks/gen")
+  add_custom_command(
+      OUTPUT ${BENCH_MESSAGES_OUT}/bench_messages.pb.cc
+             ${BENCH_MESSAGES_OUT}/bench_messages.pb.h
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${BENCH_MESSAGES_OUT}
+      COMMAND ${PROTOC_EXE} -I ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks
+              --cpp_out=${BENCH_MESSAGES_OUT} ${BENCH_MESSAGES_PROTO}
+      DEPENDS ${BENCH_MESSAGES_PROTO}
+      COMMENT "Protoc generating bench_messages"
+      VERBATIM)
+
+  add_library(bench_messages STATIC ${BENCH_MESSAGES_OUT}/bench_messages.pb.cc)
+  target_include_directories(bench_messages PUBLIC ${BENCH_MESSAGES_OUT})
+  target_link_libraries(bench_messages PUBLIC protobuf::libprotobuf)
+
+  add_library(bench_support STATIC benchmarks/bench_support.cc)
+  target_include_directories(bench_support PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks)
+  target_link_libraries(bench_support PUBLIC firefly protobuf::libprotobuf)
+  target_compile_definitions(bench_support PRIVATE
+      FIREFLY_BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+      FIREFLY_BENCH_VERSION="${PROJECT_VERSION}"
+      FIREFLY_BENCH_COMMIT="${FIREFLY_GIT_COMMIT}")
+  if(WIN32)
+    # GetProcessMemoryInfo/GetProcessTimes：psapi 不在默认链接集里。
+    target_link_libraries(bench_support PUBLIC psapi)
+  endif()
+
+  add_executable(firefly_bench_pubsub benchmarks/bench_pubsub.cpp)
+  target_link_libraries(firefly_bench_pubsub PRIVATE
+      firefly bench_messages bench_support)
+
+  add_executable(firefly_bench_rpc benchmarks/bench_rpc.cpp)
+  target_link_libraries(firefly_bench_rpc PRIVATE
+      firefly bench_messages bench_support)
+
+  if(MSVC)
+    foreach(_bench_tgt IN ITEMS bench_messages bench_support firefly_bench_pubsub
+                               firefly_bench_rpc)
+      target_compile_options(${_bench_tgt} PRIVATE /utf-8 /EHsc)
+    endforeach()
+  endif()
+
+  # 结构 smoke 进 CTest：只有在测试与基准都打开时才注册，避免默认构建多一条
+  # 需要额外二进制的用例。
+  if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    add_test(NAME bench_smoke
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench_smoke.py
+                     $<TARGET_FILE:firefly_bench_pubsub>
+                     $<TARGET_FILE:firefly_bench_rpc>)
+    set_tests_properties(bench_smoke PROPERTIES
+        TIMEOUT 180
+        RUN_SERIAL TRUE
+        RESOURCE_LOCK firefly_registry_port)
+  endif()
+endif()
 
 # ---------------- 安装与包配置 ----------------
 # 三个 target 各自自包含（firefly 聚合 / firefly_core 无 NNG / firefly_nng 仅
