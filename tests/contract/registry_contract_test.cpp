@@ -393,8 +393,12 @@ int TestRegistryStats() {
   const std::string channel = "registry_stats_ch";
 
   const auto base = reg->Stats();
+  // 每个 case 用独立端口重新 Init，本进程必然成为主实例：故障转移相关的
+  // 三个计数（探活失败、当选、重放）在主实例上恒为 0。
   if (int e = Check(base.records == 0 && base.registered == 0 &&
-                        base.query_ok == 0 && base.query_failed == 0,
+                        base.query_ok == 0 && base.query_failed == 0 &&
+                        base.probe_failed == 0 && base.elections == 0 &&
+                        base.replayed == 0,
                     61)) {
     return e;
   }
@@ -444,7 +448,9 @@ int TestRegistryStats() {
   firefly::Clear();
   const auto cleared = firefly::detail::DefaultRegistry()->Stats();
   if (int e = Check(cleared.registered == 0 && cleared.records == 0 &&
-                        cleared.watch_dispatched == 0 && cleared.query_ok == 0,
+                        cleared.watch_dispatched == 0 && cleared.query_ok == 0 &&
+                        cleared.probe_failed == 0 && cleared.elections == 0 &&
+                        cleared.replayed == 0,
                     75)) {
     return e;
   }

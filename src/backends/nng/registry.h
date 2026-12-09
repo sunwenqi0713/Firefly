@@ -85,6 +85,19 @@ class Registry final : public IRegistry {
   Registry();
   ~Registry();
 
+  // 角色装配（定义于 registry.cc）：调用方必须已持有 start_mutex_。
+  // kAddressInUse 表示端口被别的实例占着，是“可以去当从实例”的正常分支；
+  // kFailed 表示绑定本身出错，Start 应当失败而不是降级。
+  enum class RoleResult { kPrimary, kAddressInUse, kFailed };
+  RoleResult StartAsPrimaryLocked();
+  bool StartAsFollowerLocked();
+  // 从实例失联检测与竞选：探活失败到阈值后尝试抢占端口，抢到即接任。
+  void RunCampaignLoop();
+  // 把本进程登记过的记录重发给当前主实例（幂等），用于主实例换代后的收敛。
+  void ResyncLocalRecords();
+  // 退出从实例角色（停 SUB 线程、关 req/sub），只由竞选线程在抢到端口后调用。
+  void StopFollowerLocked();
+
   std::unique_ptr<Impl> impl_;
 };
 

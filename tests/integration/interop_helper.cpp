@@ -10,6 +10,11 @@
 //                             : 新版 Follower → 旧版 Primary（注册/查询/注销/Watch）
 //   new_pub_first / new_sub_late
 //                             : 同版本双进程，Writer 先注册、Reader 后启动
+//   registry_primary_hold / registry_follower_hold / registry_probe
+//                             : 2.1 故障转移，主实例被强杀后从实例应当接任
+//   registry_takeover_hold    : 主实例已死时新起的进程当选，验证从实例重同步
+//   registry_client_hold / registry_reclaim_probe
+//                             : 登记方进程被强杀后，主实例应按连接归属回收记录
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -582,6 +587,228 @@ int NewSubLate() {
   return 0;
 }
 
+// ---------------- 2.1 故障转移用例的三个角色 ----------------
+// 注册中心的主/从没有对外查询接口，只能按可观察行为区分：主实例的 Query
+// 读本地快照恒为 kOk；从实例要走线往返，主实例消失后必然不再是 kOk。
+// 这三个模式只用现有公开能力，因此在选举实现之前就能跑起来（先红）。
+constexpr const char* kFailoverPrimary = "failover/primary";
+constexpr const char* kFailoverFollower = "failover/follower";
+constexpr char kPrimaryAddress[] = "new://primary-writer";
+constexpr char kFollowerAddress[] = "new://follower-writer";
+
+// A：抢先占端口成为主实例，登记一条记录后挂住，等用例强杀本进程。
+int RegistryPrimaryHold() {
+  auto reg = Registry();
+  EndpointRecord rec;
+  rec.kind = RegistryKind::kWriter;
+  rec.name = kFailoverPrimary;
+  rec.address = kPrimaryAddress;
+  if (reg->Register(rec) == 0) return 120;
+  std::printf("PRIMARY_HOLD_READY\n");
+  std::fflush(stdout);
+  // 120s 只是兜底：正常路径由用例强杀，本进程不应自己退出。
+  for (int i = 0; i < 1200; ++i) std::this_thread::sleep_for(100ms);
+  return 121;
+}
+
+// B：作为从实例登记 W2，然后盯住主实例的存亡。
+//   · 一次远端查询失败即报 LOST（初值置 1 而不是"连续 N 次"，重同步用例
+//     要赶在竞选阈值之前起新主实例，等 5 轮会先把自己选成主实例）；
+//   · 之后以 Stats().elections > 0 判定自己已接任。
+// 这里不能用“Register 能否拿到 id”当判据：落败的从实例在新主实例立起来
+// 之后，它的 Register 会经新主实例成功，看上去像自己当选了（双从用例里
+// 两个进程都会误报）。
+int RegistryFollowerHold() {
+  auto reg = Registry();
+  EndpointRecord rec;
+  rec.kind = RegistryKind::kWriter;
+  rec.name = kFailoverFollower;
+  rec.address = kFollowerAddress;
+  if (reg->Register(rec) == 0) return 122;  // 主实例必须先于本进程起来
+  std::printf("FOLLOWER_HOLD_READY\n");
+  std::fflush(stdout);
+
+  bool lost = false;
+  bool probe_failed = false;
+  bool resynced = false;
+  const auto deadline = std::chrono::steady_clock::now() + 40s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!lost) {
+      const auto result =
+          reg->Query(RegistryKind::kWriter, kFailoverPrimary);
+      if (result.status != firefly::detail::QueryStatus::kOk) {
+        lost = true;
+        std::printf("FOLLOWER_SAW_PRIMARY_LOST\n");
+        std::fflush(stdout);
+      }
+    } else {
+      const auto stats = reg->Stats();
+      // 注册中心自己的探活也失败过：这才是"恢复时会触发重同步"的前提，
+      // 也是用例起新主实例的安全时点（再失败两轮才会竞选）。
+      if (!probe_failed && stats.probe_failed > 0) {
+        probe_failed = true;
+        std::printf("FOLLOWER_PROBE_FAILED\n");
+        std::fflush(stdout);
+      }
+      // 恢复之后把自己的本地记录重发给当前主实例：这是 A3 的可观察结果。
+      if (!resynced && stats.replayed > 0) {
+        resynced = true;
+        std::printf("FOLLOWER_RESYNCED\n");
+        std::fflush(stdout);
+      }
+      if (stats.elections > 0) {
+        std::printf("FOLLOWER_PROMOTED\n");
+        std::fflush(stdout);
+        // 留住主实例身份，等第三方进程来查；正常由用例强杀。
+        for (int i = 0; i < 600; ++i) std::this_thread::sleep_for(100ms);
+        return 0;
+      }
+    }
+    std::this_thread::sleep_for(200ms);
+  }
+  return 123;
+}
+
+// C：主实例已经死透、且没有别的进程抢先时启动，占下端口成为空表主实例。
+// 用来验证"新起的进程当选后，原从实例的注册能否补回来"。
+int RegistryTakeoverHold() {
+  auto reg = Registry();
+  EndpointRecord self;
+  self.kind = RegistryKind::kWriter;
+  self.name = "failover/takeover";
+  self.address = "new://takeover";
+  if (reg->Register(self) == 0) return 125;
+  std::printf("TAKEOVER_READY\n");
+  std::fflush(stdout);
+  for (int i = 0; i < 600; ++i) std::this_thread::sleep_for(100ms);
+  return 126;
+}
+
+// C：故障转移之后才启动的第三方，必须能从新主实例查到 B 登记的 W2。
+// 若没有进程接任主实例，本进程会自己占下端口、成为空表主实例，因而查不到。
+int RegistryProbe() {
+  auto reg = Registry();
+  const auto deadline = std::chrono::steady_clock::now() + 20s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto result =
+        reg->Query(RegistryKind::kWriter, kFailoverFollower);
+    if (result.status == firefly::detail::QueryStatus::kOk) {
+      for (const auto& r : result.records) {
+        if (r.address == kFollowerAddress) {
+          std::printf("PROBE_OK\n");
+          std::fflush(stdout);
+          return 0;
+        }
+      }
+    }
+    std::this_thread::sleep_for(250ms);
+  }
+  std::printf("PROBE_FAIL\n");
+  std::fflush(stdout);
+  return 124;
+}
+
+// ---------------- 2.1 阶段 B：连接归属清理 ----------------
+// 客户端进程正常走 Unregister，崩溃/被强杀则不会：记录要靠主实例按 REP 的
+// 连接归属回收。角色划分：
+//   client_hold <index> : 从实例登记两条记录后挂住，等用例强杀（不注销）
+//   reclaim_probe       : 轮询两组记录，确认回收只发生在死掉的那一组
+// 两组记录用来验证"不误伤"：按连接回收绝不能变成按名字/按表全清。
+constexpr char kReclaimWriterBase[] = "reclaim/client";
+constexpr char kReclaimServiceBase[] = "reclaim/service";
+
+std::string ReclaimName(const char* base, int index) {
+  return std::string(base) + "-" + std::to_string(index);
+}
+
+int RegistryClientHold(int index) {
+  auto reg = Registry();
+  EndpointRecord writer;
+  writer.kind = RegistryKind::kWriter;
+  writer.name = ReclaimName(kReclaimWriterBase, index);
+  writer.address = "new://reclaim-writer-" + std::to_string(index);
+  EndpointRecord service;
+  service.kind = RegistryKind::kService;
+  service.name = ReclaimName(kReclaimServiceBase, index);
+  service.address = "new://reclaim-service-" + std::to_string(index);
+  if (reg->Register(writer) == 0) return 127;   // 主实例必须先起来
+  if (reg->Register(service) == 0) return 128;
+  std::printf("CLIENT_HOLD_READY %d\n", index);
+  std::fflush(stdout);
+  // 正常路径由用例强杀；本进程不注销、不退出，模拟崩溃的端点进程。
+  for (int i = 0; i < 1200; ++i) std::this_thread::sleep_for(100ms);
+  return 129;
+}
+
+int RegistryReclaimProbe() {
+  auto reg = Registry();
+  // 记录是否真的还在：状态不是 kOk 只代表主实例暂时不可达，不能当成"已回收"。
+  const auto alive = [&](int index) {
+    const auto w = reg->Query(RegistryKind::kWriter,
+                              ReclaimName(kReclaimWriterBase, index));
+    const auto s = reg->Query(RegistryKind::kService,
+                              ReclaimName(kReclaimServiceBase, index));
+    if (w.status != firefly::detail::QueryStatus::kOk ||
+        s.status != firefly::detail::QueryStatus::kOk) {
+      return -1;  // 未知
+    }
+    return (!w.records.empty() && !s.records.empty()) ? 1 : 0;
+  };
+
+  const auto deadline = std::chrono::steady_clock::now() + 30s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (alive(0) == 1 && alive(1) == 1) break;
+    std::this_thread::sleep_for(100ms);
+  }
+  if (alive(0) != 1 || alive(1) != 1) {
+    std::printf("RECLAIM_BOTH_NEVER_VISIBLE\n");
+    std::fflush(stdout);
+    return 130;
+  }
+  std::printf("RECLAIM_BOTH_VISIBLE\n");
+  std::fflush(stdout);
+
+  // Watch 是另一条观察路径：回收必须派发变更，否则订阅者手里的快照会一直
+  // 留着死端点的记录。
+  std::atomic<bool> watch_empty{false};
+  const int watch = reg->Watch(
+      RegistryKind::kWriter, ReclaimName(kReclaimWriterBase, 0), std::string(),
+      [&](const std::vector<EndpointRecord>& records) {
+        if (records.empty()) watch_empty.store(true);
+      });
+  if (watch == 0) return 132;
+
+  while (std::chrono::steady_clock::now() < deadline) {
+    const int a = alive(0);
+    const int b = alive(1);
+    if (a == 0 && b == 0) {
+      std::printf("RECLAIM_COLLATERAL\n");
+      std::fflush(stdout);
+      return 133;
+    }
+    if (a == 0 && b == 1) {
+      // 给广播留一点余量：Query 走 REP，Watch 走 PUB，两条路径不同。
+      for (int i = 0; i < 20 && !watch_empty.load(); ++i) {
+        std::this_thread::sleep_for(100ms);
+      }
+      if (!watch_empty.load()) {
+        std::printf("RECLAIM_WATCH_STALE\n");
+        std::fflush(stdout);
+        return 134;
+      }
+      std::printf("RECLAIMED_OK\n");
+      std::fflush(stdout);
+      reg->Unwatch(watch);
+      return 0;
+    }
+    std::this_thread::sleep_for(100ms);
+  }
+  std::printf("RECLAIM_FAIL\n");
+  std::fflush(stdout);
+  reg->Unwatch(watch);
+  return 135;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -604,6 +831,13 @@ int main(int argc, char** argv) {
   else if (mode == "new_reg_follower") rc = NewRegFollower();
   else if (mode == "new_pub_first") rc = NewPubFirst();
   else if (mode == "new_sub_late") rc = NewSubLate();
+  else if (mode == "registry_primary_hold") rc = RegistryPrimaryHold();
+  else if (mode == "registry_follower_hold") rc = RegistryFollowerHold();
+  else if (mode == "registry_takeover_hold") rc = RegistryTakeoverHold();
+  else if (mode == "registry_probe") rc = RegistryProbe();
+  else if (mode == "registry_client_hold")
+    rc = RegistryClientHold(argc > 2 ? std::atoi(argv[2]) : 0);
+  else if (mode == "registry_reclaim_probe") rc = RegistryReclaimProbe();
   firefly::Clear();
   return rc;
 }

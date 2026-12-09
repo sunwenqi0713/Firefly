@@ -1,6 +1,7 @@
 #include "backends/nng/registry.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -50,6 +51,34 @@ constexpr int kPollTimeoutMs = 200;
 constexpr int kReqTimeoutMs = 500;
 // Follower 定期与主实例对账：弥补启动时错过的广播、SUB 重连期间的漏报。
 constexpr auto kReconcileInterval = std::chrono::seconds(3);
+
+// 从实例的失联检测与竞选（2.1）。探活用 QLIST 查一个不会被注册的名字：
+// 无副作用，旧版主实例也支持，成功即为"主实例能应答"。
+constexpr char kProbeName[] = "__firefly_registry_probe__";
+constexpr auto kProbeInterval = std::chrono::milliseconds(1000);
+constexpr auto kProbeBudget = std::chrono::milliseconds(500);
+constexpr int kFailedProbesBeforeCampaign = 3;
+constexpr auto kCampaignBackoffMax = std::chrono::milliseconds(8000);
+// 从实例定期把自己的注册重发给当前主实例：兜底"广播丢失且主实例换代快到
+// 探活没察觉"的情况。正常路径由探活恢复即时触发，这一条只是保险。
+constexpr auto kResyncInterval = std::chrono::seconds(30);
+
+// 主实例的 REP 轮询间隔：既是"多久检查一次断连事件"的上界，也决定空闲时
+// 的唤醒频率。100ms 与竞选/探活的量级一致，不额外占用 CPU。
+constexpr int kRepPollMs = 100;
+
+// 2.1 阶段 B：REP 连接归属。
+// pipe 事件回调运行在 NNG 自己的任务上下文里，不能调用任何 NNG 函数
+// （会与 socket 锁重入死锁），也不适合在这里分配内存或阻塞。因此回调只做
+// 两处原子自增加一次定长环写入；队列满时置 lost，REP 线程放弃本轮回收。
+// 策略是"宁可残留一条记录，也不误删别人的记录"：漏掉的 REMOVE 还能靠
+// 从实例的定时重同步补回来，误删则会让活着的端点从发现里消失。
+constexpr std::size_t kPipeEventCapacity = 64;
+struct PipeEvent {
+  std::uint32_t pipe = 0;
+  std::uint32_t seq = 0;
+  bool removed = false;
+};
 
 // 发现地址在 Start 时读取；Configure 必须在首次 Start 前调用。
 std::mutex g_config_mutex;
@@ -177,7 +206,9 @@ bool SendRaw(nng_socket s, const std::string& msg) {
 // 嵌套类定义（私有，仅在实现中使用）
 struct Registry::Impl {
   bool primary = false;
+  // 两个线程各有开关：竞选成功时只停从实例，不能把主实例的 REP 线程一起关掉。
   std::atomic<bool> running_{false};
+  std::atomic<bool> sub_running_{false};
   std::mutex start_mutex_;
 
   nng_socket rep_sock_{0};
@@ -191,6 +222,22 @@ struct Registry::Impl {
   std::mutex data_mutex_;
   std::map<EndpointRecordId, EndpointRecord> records_;
   std::map<std::string, std::set<EndpointRecordId>> by_key_;
+  // 本进程自己登记过的 id（从实例重同步用）。与 records_ 分开存放：records_
+  // 里的镜像记录属于别的进程，重同步时不能替它们"认领"。
+  std::set<EndpointRecordId> local_ids_;
+  // 记录 → 到达它的 REP 连接（受 data_mutex_ 保护）。主实例自己 Register
+  // 的记录没有归属（不会被连接事件回收）：它们的生命周期归本进程。
+  std::map<EndpointRecordId, std::uint32_t> owner_pipe_;
+  // 连接事件环：回调是唯一生产者，REP 线程是唯一消费者。
+  std::array<PipeEvent, kPipeEventCapacity> pipe_events_{};
+  std::atomic<std::uint32_t> pipe_event_write_{0};
+  std::atomic<std::uint32_t> pipe_event_read_{0};
+  // 事件代际：单调递增且不复位。nng_pipe id 会 wrap 复用，迟到的 REMOVE
+  // 必须按代际丢弃，否则会删掉后来同一个 id 上的新记录。
+  std::atomic<std::uint32_t> pipe_event_seq_{0};
+  std::atomic<bool> pipe_events_lost_{false};
+  // 每条连接最近一次 ADD 事件的代际；只由 REP 线程读写，不需要额外加锁。
+  std::map<std::uint32_t, std::uint32_t> pipe_last_add_seq_;
   // 修订号（均受 data_mutex_ 保护）：id_revision_ 记录某个 id 最近一次本地
   // 变更；removed_revision_ 记录注销广播（即便本地原本没有该记录），用于
   // 判断远端快照是否陈旧，避免"快照覆盖其后到达的增删"。
@@ -213,6 +260,7 @@ struct Registry::Impl {
 
   std::thread rep_thread_;
   std::thread sub_thread_;
+  std::thread campaign_thread_;
 
   // 诊断计数（见 RegistryStats）：只由对应的串行化域持有者递增，读取侧用
   // relaxed 原子量，允许与记录表存在极短的观测偏差。
@@ -223,9 +271,56 @@ struct Registry::Impl {
   std::atomic<std::uint64_t> watch_dispatched_{0};
   std::atomic<std::uint64_t> reconcile_ok_{0};
   std::atomic<std::uint64_t> reconcile_failed_{0};
+  std::atomic<std::uint64_t> probe_failed_{0};
+  // 2.1：因失联而当选的次数（首次启动即为主实例不计），以及当选时重放的
+  // 本地记录条数。都在竞选线程内递增。
+  std::atomic<std::uint64_t> elections_{0};
+  std::atomic<std::uint64_t> replayed_{0};
+  // 2.1 阶段 B：因连接断开而回收的记录条数（只计主实例主动删的）。
+  std::atomic<std::uint64_t> reclaimed_{0};
 };
 
 namespace {
+
+// 回调侧入队：唯一生产者。故意不用锁——回调可能运行在 NNG 的任务线程里，
+// 持锁会把 REP 派发路径和 socket 内部锁串起来。
+void PushPipeEvent(Registry::Impl& impl, std::uint32_t pipe, bool removed) {
+  const std::uint32_t write =
+      impl.pipe_event_write_.load(std::memory_order_relaxed);
+  const std::uint32_t read =
+      impl.pipe_event_read_.load(std::memory_order_acquire);
+  if (write - read >= kPipeEventCapacity) {
+    impl.pipe_events_lost_.store(true, std::memory_order_relaxed);
+    return;
+  }
+  PipeEvent& ev = impl.pipe_events_[write % kPipeEventCapacity];
+  ev.pipe = pipe;
+  ev.removed = removed;
+  ev.seq = impl.pipe_event_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
+  impl.pipe_event_write_.store(write + 1, std::memory_order_release);
+}
+
+// 消费侧出队：唯一消费者（REP 线程）。
+bool PopPipeEvent(Registry::Impl& impl, PipeEvent* out) {
+  const std::uint32_t read =
+      impl.pipe_event_read_.load(std::memory_order_relaxed);
+  if (read == impl.pipe_event_write_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  *out = impl.pipe_events_[read % kPipeEventCapacity];
+  impl.pipe_event_read_.store(read + 1, std::memory_order_release);
+  return true;
+}
+
+void OnPipeEvent(nng_pipe pipe, nng_pipe_ev ev, void* arg) {
+  if (arg == nullptr) return;
+  // 只注册 ADD_POST / REM_POST；其它事件不应到达这里。
+  if (ev != NNG_PIPE_EV_ADD_POST && ev != NNG_PIPE_EV_REM_POST) return;
+  const int id = nng_pipe_id(pipe);
+  if (id <= 0) return;  // 无效/已复用句柄：当作没有归属，宁可不回收
+  PushPipeEvent(*static_cast<Registry::Impl*>(arg),
+                static_cast<std::uint32_t>(id), ev == NNG_PIPE_EV_REM_POST);
+}
 
 EndpointRecordId MakeLocalId(Registry::Impl& impl) {
   return (static_cast<EndpointRecordId>(impl.process_tag_) << 32) |
@@ -283,20 +378,40 @@ void DispatchLocked(Registry::Impl& impl, Kind kind, const std::string& name) {
 }
 
 // 调用前持有 dispatch_mutex_ 与 data_mutex_。
+// `changed` 回报记录集合是否真的变了。从实例重同步会把同 id、同内容的记录
+// 再发一次，这种情况必须当作空操作：否则 ApplyLocked 会给它分配新 id（造出
+// 重复记录），还会多广播一次、把 registered 计数打高。
+// `owner_pipe` 是这条登记到达的 REP 连接（0 = 主实例本地登记）。重复登记时
+// 归属会被更新到新连接：旧连接随后断开，不得删掉刚重放上来的记录。
 EndpointRecordId ApplyLocked(Registry::Impl& impl, const EndpointRecord& in,
-                             bool added) {
+                             bool added, bool* changed = nullptr,
+                             std::uint32_t owner_pipe = 0) {
   if (added) {
     EndpointRecord rec = in;
-    if (rec.id == 0 || impl.records_.count(rec.id) != 0) {
-      rec.id = MakeLocalId(impl);
-    }
     if (rec.backend.empty()) rec.backend = kDefaultBackend;
+    if (rec.id != 0) {
+      const auto existing = impl.records_.find(rec.id);
+      if (existing != impl.records_.end()) {
+        const EndpointRecord& cur = existing->second;
+        if (cur.kind == rec.kind && cur.name == rec.name &&
+            cur.address == rec.address && cur.backend == rec.backend) {
+          if (owner_pipe != 0) impl.owner_pipe_[rec.id] = owner_pipe;
+          if (changed != nullptr) *changed = false;
+          return rec.id;
+        }
+        // 同 id 不同内容：按新登记处理（沿用原行为）。
+        rec.id = 0;
+      }
+    }
+    if (rec.id == 0) rec.id = MakeLocalId(impl);
     const auto key = Key(rec.kind, rec.name);
     impl.records_[rec.id] = rec;
     impl.by_key_[key].insert(rec.id);
     impl.removed_revision_.erase(rec.id);
     impl.id_revision_[rec.id] = ++impl.revision_;
+    if (owner_pipe != 0) impl.owner_pipe_[rec.id] = owner_pipe;
     impl.registered_.fetch_add(1, std::memory_order_relaxed);
+    if (changed != nullptr) *changed = true;
     return rec.id;
   }
   EndpointRecordId id = in.id;
@@ -316,6 +431,8 @@ EndpointRecordId ApplyLocked(Registry::Impl& impl, const EndpointRecord& in,
   impl.removed_revision_[id] = ++impl.revision_;
   const auto key = Key(it->second.kind, it->second.name);
   impl.records_.erase(it);
+  impl.local_ids_.erase(id);  // 注销后不再参与重同步
+  impl.owner_pipe_.erase(id);
   auto kit = impl.by_key_.find(key);
   if (kit != impl.by_key_.end()) {
     kit->second.erase(id);
@@ -349,7 +466,10 @@ std::string FormatRecords(const std::vector<EndpointRecord>& records) {
 
 // 主实例：执行一条命令并返回响应文本。响应在原协议末尾追加 id，旧版客户端
 // 只读取第一行的 "OK"，忽略新增字段。
-std::string Execute(Registry::Impl& impl, const std::string& req) {
+// `owner_pipe` 是这条请求到达的 REP 连接（0 = 本进程直接调用）：只用来给
+// REG 建连接归属，不进入线协议。
+std::string Execute(Registry::Impl& impl, const std::string& req,
+                    std::uint32_t owner_pipe = 0) {
   std::istringstream in(req);
   std::string cmd, kind, name, url, id_text, backend;
   std::getline(in, cmd, '\t');
@@ -376,19 +496,22 @@ std::string Execute(Registry::Impl& impl, const std::string& req) {
     rec.address = url;
     rec.backend = backend;
     EndpointRecordId id = 0;
+    bool changed = false;
     {
       std::lock_guard<std::mutex> dispatch(impl.dispatch_mutex_);
       {
         std::lock_guard<std::mutex> data(impl.data_mutex_);
-        id = ApplyLocked(impl, rec, cmd == "REG");
+        id = ApplyLocked(impl, rec, cmd == "REG", &changed,
+                         cmd == "REG" ? owner_pipe : 0);
       }
-      if (id != 0) {
+      if (id != 0 && changed) {
         rec.id = id;
         DispatchLocked(impl, k, name);
       }
     }
     if (id == 0) return "OK\n";
-    Broadcast(impl, rec, cmd == "REG");
+    // 同 id 同内容的重复登记不广播：订阅者已经看过这条记录。
+    if (changed) Broadcast(impl, rec, cmd == "REG");
     // 旧版 Follower 只能识别 "OK\n"；新版客户端需要 id 做精确注销。
     return legacy_request ? "OK\n" : "OK " + std::to_string(id) + "\n";
   }
@@ -432,13 +555,110 @@ std::string Execute(Registry::Impl& impl, const std::string& req) {
   return "ERR unknown cmd\n";
 }
 
+// 回收一条已断开连接的记录。调用前不持锁：内部按 dispatch → data 的固定
+// 锁序取锁，广播放到锁外（与原 REG 路径一致）。
+void ReclaimConnection(Registry::Impl& impl, std::uint32_t pipe) {
+  std::vector<EndpointRecord> taken;
+  {
+    std::lock_guard<std::mutex> dispatch(impl.dispatch_mutex_);
+    {
+      std::lock_guard<std::mutex> data(impl.data_mutex_);
+      for (const auto& kv : impl.owner_pipe_) {
+        if (kv.second != pipe) continue;
+        const auto rec = impl.records_.find(kv.first);
+        if (rec != impl.records_.end()) taken.push_back(rec->second);
+      }
+      for (const auto& rec : taken) ApplyLocked(impl, rec, false);
+      // 兜底：若 ApplyLocked 走了兼容匹配路径删掉别的 id，这里把残留归属
+      // 一并清掉，避免下一轮重复处理同一条连接。
+      for (auto it = impl.owner_pipe_.begin(); it != impl.owner_pipe_.end();) {
+        if (it->second == pipe) {
+          it = impl.owner_pipe_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    for (const auto& rec : taken) DispatchLocked(impl, rec.kind, rec.name);
+  }
+  for (const auto& rec : taken) {
+    Broadcast(impl, rec, false);
+    impl.reclaimed_.fetch_add(1, std::memory_order_relaxed);
+    FY_INFO("registry: reclaimed '%s' from a closed connection",
+            rec.name.c_str());
+  }
+}
+
+// 排空连接事件环。ADD 只更新代际，REMOVE 才回收记录。队列溢出时放弃本轮
+// 回收：丢失的可能是 REMOVE，而错误的 REMOVE 会删掉活端点的记录。
+void ProcessPipeEvents(Registry::Impl& impl) {
+  const bool lost = impl.pipe_events_lost_.exchange(false,
+                                                    std::memory_order_relaxed);
+  std::vector<std::uint32_t> dead;
+  for (;;) {
+    PipeEvent ev;
+    if (!PopPipeEvent(impl, &ev)) break;
+    if (!ev.removed) {
+      impl.pipe_last_add_seq_[ev.pipe] = ev.seq;
+      continue;
+    }
+    const auto known = impl.pipe_last_add_seq_.find(ev.pipe);
+    // 这条 REMOVE 早于同 id 的一次更新 ADD（id 被复用）：属于上一代连接。
+    if (known != impl.pipe_last_add_seq_.end() && known->second > ev.seq) {
+      continue;
+    }
+    impl.pipe_last_add_seq_.erase(ev.pipe);
+    dead.push_back(ev.pipe);
+  }
+  if (lost) {
+    if (!dead.empty()) {
+      FY_WARN("registry: pipe event queue overflow; %zu reclaim(s) skipped",
+              dead.size());
+    }
+    return;
+  }
+  for (const std::uint32_t pipe : dead) ReclaimConnection(impl, pipe);
+}
+
 void RunRepThread(Registry::Impl& impl) {
   FY_INFO("registry: primary on %s", impl.rep_url.c_str());
+  // 轮询式接收：既能拿消息上的 pipe 归属，也能在没有请求时排空断连事件。
+  // REP 的 recv 超时是安全的（超时后仍停在等待请求的状态）。
+  nng_setopt_ms(impl.rep_sock_, NNG_OPT_RECVTIMEO, kRepPollMs);
+  // 只注册 POST 事件：PRE 阶段 pipe 还没有被 socket 接纳，此时回收会和
+  // 正在建立连接的请求穿插。
+  if (nng_pipe_notify(impl.rep_sock_, NNG_PIPE_EV_ADD_POST, &OnPipeEvent,
+                      &impl) != 0 ||
+      nng_pipe_notify(impl.rep_sock_, NNG_PIPE_EV_REM_POST, &OnPipeEvent,
+                      &impl) != 0) {
+    // 注册失败只退化为"不回收"（与旧版行为一致），不影响主实例本身。
+    FY_WARN("registry: pipe notify unavailable, connection reclaim disabled");
+  }
   while (impl.running_.load() &&
          !runtime::ShutdownManager::instance().IsShutdown()) {
-    std::string req = RecvToString(impl.rep_sock_);
-    if (req.empty()) continue;
-    std::string resp = Execute(impl, req);
+    nng_msg* msg = nullptr;
+    const int r = nng_recvmsg(impl.rep_sock_, &msg, 0);
+    if (r != 0) {
+      if (r != NNG_ETIMEDOUT && r != NNG_ECLOSED) {
+        FY_WARN("nng_recvmsg: %s", nng_strerror(r));
+      }
+      ProcessPipeEvents(impl);
+      continue;
+    }
+    const int pipe_id = nng_pipe_id(nng_msg_get_pipe(msg));
+    const std::uint32_t pipe =
+        pipe_id > 0 ? static_cast<std::uint32_t>(pipe_id) : 0;
+    const void* body = nng_msg_body(msg);
+    const std::size_t size = nng_msg_len(msg);
+    std::string req;
+    if (body != nullptr && size != 0) {
+      req.assign(static_cast<const char*>(body), size);
+    }
+    nng_msg_free(msg);
+    // 先处理先到的断连，再执行本次请求：新连接的重放若是带原 id 的 REG，
+    // 会在旧记录被回收之后按同 id 重建，订阅者不会丢键。
+    ProcessPipeEvents(impl);
+    const std::string resp = Execute(impl, req, pipe);
     SendRaw(impl.rep_sock_, resp);
   }
   FY_INFO("registry: rep loop exit");
@@ -474,7 +694,7 @@ bool ParseBroadcastNote(const std::string& line, EndpointRecord* rec,
 void RunSubLoop(Registry::Impl& impl) {
   FY_INFO("registry: follower on %s", impl.rep_url.c_str());
   auto next_reconcile = std::chrono::steady_clock::now() + kReconcileInterval;
-  while (impl.running_.load() &&
+  while (impl.sub_running_.load() &&
          !runtime::ShutdownManager::instance().IsShutdown()) {
     if (std::chrono::steady_clock::now() >= next_reconcile) {
       next_reconcile = std::chrono::steady_clock::now() + kReconcileInterval;
@@ -778,7 +998,7 @@ bool MergeSnapshotLocked(Registry::Impl& impl, Kind kind,
 // 集合时派发回调，避免每轮无谓地触发 UpdatePublishers。查询失败（主实例
 // 暂时不可达）不改变本地记录；查询成功但为空是权威结果，必须据此清空。
 void ReconcileWatches(Registry::Impl& impl) {
-  if (impl.primary || !impl.running_.load()) return;
+  if (impl.primary || !impl.sub_running_.load()) return;
   std::set<std::tuple<Kind, std::string, std::string>> keys;
   {
     std::lock_guard<std::mutex> sub(impl.sub_mutex_);
@@ -812,6 +1032,148 @@ void ReconcileWatches(Registry::Impl& impl) {
 
 }  // namespace anonymous
 
+// ---------------- 从实例：失联检测与竞选（2.1） ----------------
+namespace {
+
+// 可被关停立刻打断的睡眠：Stop() 会 join 竞选线程，若这里整段睡满退避
+// （最长 8s）会让关停卡住，所以按 100ms 切片检查开关。
+bool CampaignSleep(Registry::Impl& impl,
+                   std::chrono::milliseconds total) {
+  const auto deadline = std::chrono::steady_clock::now() + total;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!impl.sub_running_.load()) return false;
+    const auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (remain.count() <= 0) break;
+    std::this_thread::sleep_for(std::min(std::chrono::milliseconds(100),
+                                         remain));
+  }
+  return impl.sub_running_.load();
+}
+
+}  // namespace anonymous
+
+// 把本进程登记过的记录重新发给当前主实例。触发点有两处：探活从失败恢复
+// 到成功（主实例可能已经换代），以及每 30s 的兜底。
+// REG 带原 id，主实例侧"同 id 同内容"是空操作，因此可以安全地重复执行；
+// 主实例若已换代，这些记录会被它落表并广播给其他从实例。
+void Registry::ResyncLocalRecords() {
+  if (impl_->primary) return;
+  std::vector<EndpointRecord> local;
+  {
+    std::lock_guard<std::mutex> data(impl_->data_mutex_);
+    local.reserve(impl_->local_ids_.size());
+    for (const auto id : impl_->local_ids_) {
+      const auto it = impl_->records_.find(id);
+      if (it != impl_->records_.end()) local.push_back(it->second);
+    }
+  }
+  if (local.empty()) return;
+
+  std::uint64_t sent = 0;
+  for (const auto& rec : local) {
+    std::ostringstream line;
+    line << "REG\t" << KindToString(rec.kind) << '\t' << rec.name << '\t'
+         << rec.address << '\t' << rec.id << '\t' << rec.backend;
+    if (RemoteRequest(*impl_, line.str()).empty()) {
+      // 主实例又不可达：本轮到此为止，下一轮恢复后重新补。
+      FY_WARN("registry: resync interrupted after %llu record(s)",
+              static_cast<unsigned long long>(sent));
+      return;
+    }
+    ++sent;
+  }
+  impl_->replayed_.fetch_add(sent, std::memory_order_relaxed);
+  FY_INFO("registry: resynced %llu local record(s) to the primary",
+          static_cast<unsigned long long>(sent));
+}
+
+// 探活只看"主实例能否应答一个查询"：连续 kFailedProbesBeforeCampaign 轮
+// 不可达才竞选，避免一次抖动就去抢端口。
+//
+// 为什么不需要 epoch/租约：rep 端点在同一端口上独占，同一时刻只有一个进程
+// 能 listen 成功。因此"listen 成功"本身就是唯一且单调的当选凭据；旧主实例
+// 若还活着，端口不会释放，竞选只会一直拿到 EADDRINUSE。
+void Registry::RunCampaignLoop() {
+  int failures = 0;
+  bool dirty = false;
+  std::chrono::milliseconds backoff{0};
+  auto next_resync = std::chrono::steady_clock::now() + kResyncInterval;
+  while (impl_->sub_running_.load() &&
+         !runtime::ShutdownManager::instance().IsShutdown()) {
+    if (!CampaignSleep(*impl_, kProbeInterval)) return;
+
+    if (std::chrono::steady_clock::now() >= next_resync) {
+      next_resync = std::chrono::steady_clock::now() + kResyncInterval;
+      ResyncLocalRecords();
+    }
+
+    std::vector<EndpointRecord> ignored;
+    const RemoteStatus status =
+        QueryRemote(*impl_, RegistryKind::kWriter, kProbeName, std::string(),
+                    std::chrono::steady_clock::now() + kProbeBudget, &ignored);
+    if (status == RemoteStatus::kOk) {
+      failures = 0;
+      if (dirty) {
+        // 失败过又恢复：主实例可能已经换代，把自己的记录补给它。
+        dirty = false;
+        ResyncLocalRecords();
+      }
+      continue;
+    }
+    dirty = true;
+    impl_->probe_failed_.fetch_add(1, std::memory_order_relaxed);
+    if (++failures < kFailedProbesBeforeCampaign) continue;
+
+    FY_WARN("registry: lost primary after %d failed probes", failures);
+    // 与 Stop() 串行：竞选过程中被 Clear 掉时不能半途改角色。
+    std::lock_guard<std::mutex> lock(impl_->start_mutex_);
+    if (!impl_->sub_running_.load()) return;
+    switch (StartAsPrimaryLocked()) {
+      case RoleResult::kPrimary: {
+        // 端口已归本进程，再停从实例端点。两个线程各有开关，这里不会
+        // 误清主实例 REP 线程的条件。
+        StopFollowerLocked();
+        const auto total =
+            impl_->elections_.fetch_add(1, std::memory_order_relaxed) + 1;
+        FY_INFO("registry: became primary (elections=%llu)",
+                static_cast<unsigned long long>(total));
+        return;
+      }
+      case RoleResult::kFailed:
+        FY_ERROR("registry: campaign failed to bind %s",
+                 impl_->rep_url.c_str());
+        failures = 0;
+        break;
+      case RoleResult::kAddressInUse: {
+        failures = 0;
+        backoff = backoff.count() == 0
+                      ? std::chrono::milliseconds(1000)
+                      : std::min(backoff * 2, kCampaignBackoffMax);
+        FY_WARN("registry: campaign lost (port busy), retry in %lldms",
+                static_cast<long long>(backoff.count()));
+        break;
+      }
+    }
+    if (!CampaignSleep(*impl_, backoff)) return;
+  }
+}
+
+// 退出从实例角色：先关 socket 唤醒阻塞在 recv 的 SUB 线程，再 join。
+// 幂等；只由竞选线程在抢到端口之后调用。
+void Registry::StopFollowerLocked() {
+  impl_->sub_running_.store(false);
+  CloseSocket(impl_->sub_sock_);
+  if (impl_->sub_thread_.joinable()) {
+    if (impl_->sub_thread_.get_id() == std::this_thread::get_id()) {
+      impl_->sub_thread_.detach();
+    } else {
+      impl_->sub_thread_.join();
+    }
+  }
+  CloseSocket(impl_->req_sock_);
+}
+
 // ---------------- 公有接口 ----------------
 
 Registry::Registry() : impl_(new Impl) {}
@@ -837,55 +1199,73 @@ bool Registry::Start() {
     impl_->pub_url = g_pub_url;
   }
 
+  switch (StartAsPrimaryLocked()) {
+    case RoleResult::kPrimary:
+      return true;
+    case RoleResult::kFailed:
+      return false;
+    case RoleResult::kAddressInUse:
+      break;
+  }
+  return StartAsFollowerLocked();
+}
+
+// 绑定端点并切到主实例角色：先抢占监听，成功后才算当选，避免“先置角色、
+// 后失败回滚”的中间态。失败时已回滚，不留监听器与线程。
+Registry::RoleResult Registry::StartAsPrimaryLocked() {
   int r = nng_rep0_open(&impl_->rep_sock_);
   if (r != 0) {
     FY_ERROR("registry: nng_rep0_open: %s", nng_strerror(r));
-    return false;
+    return RoleResult::kFailed;
   }
   nng_setopt_ms(impl_->rep_sock_, NNG_OPT_RECVTIMEO, kPollTimeoutMs);
   r = nng_listen(impl_->rep_sock_, impl_->rep_url.c_str(), nullptr, 0);
-  if (r == 0) {
-    r = nng_pub0_open(&impl_->pub_sock_);
-    if (r != 0) {
-      FY_ERROR("registry: nng_pub0_open: %s", nng_strerror(r));
-      CloseSocket(impl_->rep_sock_);
-      return false;
-    }
-    r = nng_listen(impl_->pub_sock_, impl_->pub_url.c_str(), nullptr, 0);
-    if (r != 0) {
-      FY_ERROR("registry: pub listen %s: %s", impl_->pub_url.c_str(),
+  if (r != 0) {
+    CloseSocket(impl_->rep_sock_);
+    if (r != NNG_EADDRINUSE) {
+      FY_ERROR("registry: rep listen %s: %s", impl_->rep_url.c_str(),
                nng_strerror(r));
-      CloseSocket(impl_->rep_sock_);
-      CloseSocket(impl_->pub_sock_);
-      return false;
+      return RoleResult::kFailed;
     }
-    impl_->primary = true;
-    // 先置 running_ 再起线程：线程循环以 running_ 为条件，反序时线程可能
-    // 在 store(true) 之前就看到 false 并立即退出，而 Start() 仍返回成功。
-    impl_->running_.store(true);
-    try {
-      impl_->rep_thread_ = std::thread(&RunRepThread, std::ref(*impl_));
-    } catch (const std::exception& e) {
-      FY_ERROR("registry: rep thread start failed: %s", e.what());
-      impl_->running_.store(false);
-      impl_->primary = false;
-      CloseSocket(impl_->rep_sock_);
-      CloseSocket(impl_->pub_sock_);
-      return false;
-    }
-    FY_INFO("registry: acting as primary");
-    return true;
+    return RoleResult::kAddressInUse;
   }
 
-  if (r != NNG_EADDRINUSE) {
-    FY_ERROR("registry: rep listen %s: %s", impl_->rep_url.c_str(),
+  r = nng_pub0_open(&impl_->pub_sock_);
+  if (r != 0) {
+    FY_ERROR("registry: nng_pub0_open: %s", nng_strerror(r));
+    CloseSocket(impl_->rep_sock_);
+    return RoleResult::kFailed;
+  }
+  r = nng_listen(impl_->pub_sock_, impl_->pub_url.c_str(), nullptr, 0);
+  if (r != 0) {
+    FY_ERROR("registry: pub listen %s: %s", impl_->pub_url.c_str(),
              nng_strerror(r));
     CloseSocket(impl_->rep_sock_);
-    return false;
+    CloseSocket(impl_->pub_sock_);
+    return RoleResult::kFailed;
   }
-  CloseSocket(impl_->rep_sock_);
 
-  r = nng_req0_open(&impl_->req_sock_);
+  impl_->primary = true;
+  // 先置 running_ 再起线程：线程循环以 running_ 为条件，反序时线程可能
+  // 在 store(true) 之前就看到 false 并立即退出，而 Start() 仍返回成功。
+  impl_->running_.store(true);
+  try {
+    impl_->rep_thread_ = std::thread(&RunRepThread, std::ref(*impl_));
+  } catch (const std::exception& e) {
+    FY_ERROR("registry: rep thread start failed: %s", e.what());
+    impl_->running_.store(false);
+    impl_->primary = false;
+    CloseSocket(impl_->rep_sock_);
+    CloseSocket(impl_->pub_sock_);
+    return RoleResult::kFailed;
+  }
+  FY_INFO("registry: acting as primary");
+  return RoleResult::kPrimary;
+}
+
+// 连接既有主实例并切到从实例角色。调用前 rep 端点必须已关闭。
+bool Registry::StartAsFollowerLocked() {
+  int r = nng_req0_open(&impl_->req_sock_);
   if (r != 0) {
     FY_ERROR("registry: nng_req0_open: %s", nng_strerror(r));
     return false;
@@ -919,14 +1299,19 @@ bool Registry::Start() {
 
   impl_->primary = false;
   // 与主实例分支同理：先置 running_ 再起线程。
+  impl_->sub_running_.store(true);
   impl_->running_.store(true);
   try {
     impl_->sub_thread_ = std::thread(&RunSubLoop, std::ref(*impl_));
+    impl_->campaign_thread_ = std::thread(&Registry::RunCampaignLoop, this);
   } catch (const std::exception& e) {
-    FY_ERROR("registry: sub thread start failed: %s", e.what());
+    FY_ERROR("registry: follower thread start failed: %s", e.what());
+    impl_->sub_running_.store(false);
     impl_->running_.store(false);
-    CloseSocket(impl_->req_sock_);
     CloseSocket(impl_->sub_sock_);
+    CloseSocket(impl_->req_sock_);
+    if (impl_->sub_thread_.joinable()) impl_->sub_thread_.join();
+    if (impl_->campaign_thread_.joinable()) impl_->campaign_thread_.join();
     return false;
   }
   FY_INFO("registry: acting as follower");
@@ -934,6 +1319,15 @@ bool Registry::Start() {
 }
 
 void Registry::Stop() {
+  // 与 Start/竞选串行：竞选会改角色，关停不能在它中途插进来。
+  std::lock_guard<std::mutex> lock(impl_->start_mutex_);
+  // 先熄开关再判 running_：Clear 之后 running_ 可能已是 false，但竞选线程
+  // 仍可能停在下一轮探活上。
+  impl_->sub_running_.store(false);
+  if (impl_->campaign_thread_.joinable() &&
+      impl_->campaign_thread_.get_id() != std::this_thread::get_id()) {
+    impl_->campaign_thread_.join();
+  }
   if (!impl_->running_.load()) return;
   impl_->running_.store(false);
   if (impl_->rep_thread_.joinable() &&
@@ -957,6 +1351,15 @@ void Registry::Stop() {
       impl_->by_key_.clear();
       impl_->id_revision_.clear();
       impl_->removed_revision_.clear();
+      impl_->local_ids_.clear();
+      impl_->owner_pipe_.clear();
+      impl_->pipe_last_add_seq_.clear();
+      // 排空上一个生命周期里残留的连接事件。write 与 seq 都不复位：seq 必须
+      // 保持单调，否则下一次 Start 时迟到的 REMOVE 会被当成新事件处理。
+      impl_->pipe_event_read_.store(
+          impl_->pipe_event_write_.load(std::memory_order_acquire),
+          std::memory_order_release);
+      impl_->pipe_events_lost_.store(false, std::memory_order_relaxed);
     }
     {
       std::lock_guard<std::mutex> sub(impl_->sub_mutex_);
@@ -971,6 +1374,10 @@ void Registry::Stop() {
   impl_->watch_dispatched_.store(0, std::memory_order_relaxed);
   impl_->reconcile_ok_.store(0, std::memory_order_relaxed);
   impl_->reconcile_failed_.store(0, std::memory_order_relaxed);
+  impl_->probe_failed_.store(0, std::memory_order_relaxed);
+  impl_->elections_.store(0, std::memory_order_relaxed);
+  impl_->replayed_.store(0, std::memory_order_relaxed);
+  impl_->reclaimed_.store(0, std::memory_order_relaxed);
   impl_->primary = false;
 }
 
@@ -1010,6 +1417,11 @@ EndpointRecordId Registry::Register(const EndpointRecord& record) {
       }
       if (changed) DispatchLocked(*impl_, rec.kind, rec.name);
     }
+  }
+  if (id != 0) {
+    // 记下"这是本进程登记的"，主实例换代后由重同步原样送回去。
+    std::lock_guard<std::mutex> data(impl_->data_mutex_);
+    impl_->local_ids_.insert(id);
   }
   return id;
 }
@@ -1155,6 +1567,10 @@ RegistryStats Registry::Stats() {
   stats.reconcile_ok = impl_->reconcile_ok_.load(std::memory_order_relaxed);
   stats.reconcile_failed =
       impl_->reconcile_failed_.load(std::memory_order_relaxed);
+  stats.probe_failed = impl_->probe_failed_.load(std::memory_order_relaxed);
+  stats.elections = impl_->elections_.load(std::memory_order_relaxed);
+  stats.replayed = impl_->replayed_.load(std::memory_order_relaxed);
+  stats.reclaimed = impl_->reclaimed_.load(std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> data(impl_->data_mutex_);
     stats.records = static_cast<std::uint64_t>(impl_->records_.size());

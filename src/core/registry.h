@@ -120,10 +120,13 @@ struct QueryResult {
 //   不在此列，它们各自有计数。
 // - watch_dispatched：向订阅者成功派发的快照次数（初始快照也计一次/每订阅者）。
 // - reconcile_ok / reconcile_failed：Follower 对账轮次的结局（主实例恒为 0）。
-// - elections / replayed：留给后继选举与注册重放；当前实现没有这两条路径，
-//   恒为 0，触发点在 2.1 落地时定义。
+// - probe_failed：Follower 失联探活失败的轮数（主实例恒为 0）。探活不走
+//   `Query`，因此不计入 query_failed；它只反映"主实例这一轮没应答"，成功
+//   的轮次不计数。
+// - elections / replayed：因失联而当选的次数（首次启动即为主实例不计）与
+//   当选后重发的本地记录条数。
 // 「断连」在本层没有独立信号：只能通过远端交互失败（query_failed /
-// reconcile_failed）间接观察，故不单独设字段。
+// reconcile_failed / probe_failed）间接观察，故不单独设字段。
 //
 // 重置时机：计数属于注册中心实例。`Clear()`/`Stop()` 清空记录时一并归零；
 // 单次查询、单轮对账都不重置。
@@ -136,8 +139,11 @@ struct RegistryStats {
   std::uint64_t watch_dispatched = 0;
   std::uint64_t reconcile_ok = 0;
   std::uint64_t reconcile_failed = 0;
+  std::uint64_t probe_failed = 0;
   std::uint64_t elections = 0;
   std::uint64_t replayed = 0;
+  // 因登记方连接断开而回收的记录条数（仅主实例会递增）。
+  std::uint64_t reclaimed = 0;
 };
 
 // ---------------- IRegistry ----------------

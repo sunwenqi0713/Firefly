@@ -405,6 +405,43 @@ if(FIREFLY_WITH_NNG)
   add_interop_pair(cross_pubsub_writer_first_reader_late
       new_sub_late new_pub_first NEW_SUB_LATE_OK NEW_PUB_FIRST_OK
       37513 37514 NEW_PUB_FIRST_READY)
+
+  # 2.1：主实例被强杀后，从实例应当接任并把发现服务恢复给新进程。
+  # 三进程编排不适合 add_interop_pair，单独调用编排脚本。
+  add_test(NAME cross_registry_failover
+           COMMAND ${Python3_EXECUTABLE}
+                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_failover.py
+                   $<TARGET_FILE:firefly_interop_helper>)
+  set_tests_properties(cross_registry_failover PROPERTIES
+      TIMEOUT 180
+      ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37515;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37516")
+
+  # 两个从实例同时竞选：端口独占应当只产生一个主实例，落败者留在从实例。
+  add_test(NAME cross_registry_failover_race
+           COMMAND ${Python3_EXECUTABLE}
+                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_failover.py
+                   $<TARGET_FILE:firefly_interop_helper> 2)
+  set_tests_properties(cross_registry_failover_race PROPERTIES
+      TIMEOUT 180
+      ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37517;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37518")
+
+  # 新主实例是另一个进程（空表）时，从实例必须把自己的注册重发过去。
+  add_test(NAME cross_registry_failover_resync
+           COMMAND ${Python3_EXECUTABLE}
+                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_resync.py
+                   $<TARGET_FILE:firefly_interop_helper>)
+  set_tests_properties(cross_registry_failover_resync PROPERTIES
+      TIMEOUT 180
+      ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37519;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37520")
+
+  # 2.1 阶段 B：登记方进程被强杀后，主实例应按 REP 连接归属回收其记录。
+  add_test(NAME cross_registry_reclaim
+           COMMAND ${Python3_EXECUTABLE}
+                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_reclaim.py
+                   $<TARGET_FILE:firefly_interop_helper>)
+  set_tests_properties(cross_registry_reclaim PROPERTIES
+      TIMEOUT 180
+      ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37521;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37522")
 endif()
 
 # 1.3 回归：POSIX 信号只触发异步信号安全的通知，由普通线程兑现关停。

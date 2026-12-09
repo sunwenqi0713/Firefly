@@ -76,8 +76,18 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 | `cross_registry_legacy_follower_new_primary` | 旧 Follower → 新主实例 | 37509 / 37510 |
 | `cross_registry_new_follower_legacy_primary` | 新 Follower → 旧主实例 | 37511 / 37512 |
 | `cross_pubsub_writer_first_reader_late` | 先起 Writer、后起 Reader | 37513 / 37514 |
+| `cross_registry_failover` | 强杀主实例，从实例接任 | 37515 / 37516 |
+| `cross_registry_failover_race` | 两个从实例同时竞选，只允许一个当选 | 37517 / 37518 |
+| `cross_registry_failover_resync` | 新主实例是另一个进程（空表），从实例重同步 | 37519 / 37520 |
+| `cross_registry_reclaim` | 登记方被强杀，主实例按连接归属回收记录 | 37521 / 37522 |
 
-各对端口互不重叠，因此不加共享锁；`interop_helper` 提供 8 个模式供用例组合调用。用例总数由 `scripts/verify.sh` 从 CTest 注册表读取（`-N -R '^cross_'`），新增用例不需要改脚本。
+后四条不是两进程对，由 `tests/integration/run_failover.py`（`followers` 参数控制从实例个数）、`run_resync.py` 与 `run_reclaim.py` 编排：起主实例 → 起从实例/客户端 → `kill()` 目标进程（`TerminateProcess`/`SIGKILL`，不跑任何清理）→ 等从实例察觉失联，或等主实例回收记录。失败时打印每个子进程的完整输出与各阶段耗时。
+
+`cross_registry_reclaim` 起两个不注销的客户端各登记一条 Writer 与一条 Service，杀掉其中一个，要求主实例回收该连接的记录、保留另一个客户端的记录，并让该键的 Watch 快照变空。三个反例分别报 `RECLAIM_COLLATERAL`（误删活进程记录）、`RECLAIM_WATCH_STALE`（快照没更新）与 `RECLAIM_FAIL`（记录残留）。
+
+`cross_registry_failover_resync` 的时点是刻意的：先等从实例的**注册中心探活**失败一次（`Stats().probe_failed > 0`），再起新进程抢端口——从实例要连续 3 轮失败才会竞选，所以新进程必然先占下监听；新主实例表是空的，原记录只能靠重同步补回。反向验证（把重同步提前 return）会让该用例报 `the record did not reach the new primary`。
+
+各对端口互不重叠，因此不加共享锁；`interop_helper <mode>` 按模式承担旧版、新版与故障转移脚本里的各个角色，用例只做组合调用。用例总数由 `scripts/verify.sh` 从 CTest 注册表读取（`-N -R '^cross_'`），新增用例不需要改脚本。
 
 屏障等待上限 60 秒；但被等待的进程若在打出 `*_READY` 之前就退出（典型是加载失败，Windows 上缺依赖 DLL 即 `0xc0000135`），脚本立刻以非 0 结束并报出退出码，不再等满 60 秒——否则一次「所有用例都没起来」的失败要白烧 2 分钟（7 组 × 60 秒 ÷ `-j4` 两轮），日志里还看不出原因。
 
