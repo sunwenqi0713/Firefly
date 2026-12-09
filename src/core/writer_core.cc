@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "firefly/common/log.h"
+#include "core/instance_state.h"
 #include "core/interfaces.h"
 
 namespace firefly {
@@ -13,12 +14,32 @@ namespace detail {
 namespace {
 
 struct WriterCore final : WriterHandle {
-  explicit WriterCore(std::shared_ptr<IRegistry> reg) : registry(std::move(reg)) {}
+  WriterCore(std::shared_ptr<IRegistry> reg,
+             std::shared_ptr<InstanceState> instance)
+      : registry(std::move(reg)), state(std::move(instance)) {}
 
   ~WriterCore() override {
-    if (record_id_ != 0) {
+    // 实例关停的钩子可能已注销并释放 registry；这里只兜正常析构路径。
+    if (record_id_ != 0 && registry) {
       registry->Unregister(record_id_);
+      record_id_ = 0;
     }
+  }
+
+  // 实例关停开始：停止受理写入。Write 之后返回 kTransportError。
+  void StopAccepting() {
+    if (closed_.exchange(true)) return;
+    if (publisher) publisher->Close();
+  }
+
+  // 排空结束：注销并释放发现资源，让端口能随 Registry 一起释放。
+  void ShutdownNow() {
+    StopAccepting();
+    if (record_id_ != 0 && registry) {
+      registry->Unregister(record_id_);
+      record_id_ = 0;
+    }
+    registry.reset();
   }
 
   ChannelConfig config;
@@ -28,6 +49,7 @@ struct WriterCore final : WriterHandle {
   EndpointRecordId record_id_ = 0;
   std::unique_ptr<Publisher> publisher;
   std::shared_ptr<IRegistry> registry;
+  std::shared_ptr<InstanceState> state;
   std::atomic<bool> closed_{false};
   std::atomic<std::uint64_t> sent{0};
   std::atomic<std::uint64_t> dropped{0};
@@ -57,8 +79,14 @@ Result<std::shared_ptr<WriterHandle>> CreateWriterCore(
   auto injection = ResolveInjection(ctx);
   auto endpoints = injection->endpoints;
   auto registry = injection->registry;
+  auto state = injection->state;
 
-  auto core = std::make_shared<WriterCore>(registry);
+  if (!state->AcceptingWork()) {
+    return {nullptr, ErrorCode::kNotReady,
+            where + "instance is stopping (shutdown already began)"};
+  }
+
+  auto core = std::make_shared<WriterCore>(registry, state);
   core->config = config;
   core->publisher = endpoints->CreatePublisher();
   if (!core->publisher) {
@@ -84,16 +112,36 @@ Result<std::shared_ptr<WriterHandle>> CreateWriterCore(
   core->record_id_ = registry->Register(record);
   if (core->record_id_ == 0) {
     core->publisher->Close();
-    return {nullptr, ErrorCode::kTransport,
-            where + "registry register failed"};
+    std::string reason;
+    const ErrorCode code = MapRegisterFailure(*registry, &reason);
+    return {nullptr, code,
+            where + "registry register failed" +
+                (reason.empty() ? "" : ": " + reason)};
   }
   FY_INFO("writer[%s] ok at %s", config.channel_name.c_str(), core->url.c_str());
+  // 实例关停时先停止受理，排空后再注销并释放发现资源。
+  std::weak_ptr<WriterCore> weak = core;
+  state->RegisterEndpoint(
+      std::weak_ptr<void>(core),
+      InstanceState::EndpointHooks{
+          [weak]() {
+            if (auto self = weak.lock()) self->StopAccepting();
+          },
+          [weak]() {
+            if (auto self = weak.lock()) self->ShutdownNow();
+          }});
   return {core, ErrorCode::kOk, ""};
+}
+
+bool WriterIsClosed(const WriterHandle* handle) {
+  auto* core = static_cast<const WriterCore*>(handle);
+  return !core || core->closed_.load(std::memory_order_acquire) || !core->publisher;
 }
 
 bool WriterHasReader(const WriterHandle* handle) {
   auto* core = static_cast<const WriterCore*>(handle);
-  if (!core || core->closed_.load(std::memory_order_acquire) || !core->publisher) {
+  if (!core || core->closed_.load(std::memory_order_acquire) ||
+      !core->publisher || !core->registry) {
     return false;
   }
   // PUB 即使无订阅者也会 send 成功；显式查注册中心以获得 kNoSubscriber。
@@ -140,8 +188,9 @@ EndpointStats WriterStats(const WriterHandle* handle) {
 
 void WriterShutdown(WriterHandle* handle) {
   auto* core = static_cast<WriterCore*>(handle);
-  if (!core || core->closed_.exchange(true)) return;
-  if (core->publisher) core->publisher->Close();
+  if (!core) return;
+  // 与实例关停走同一条清理路径：停止受理 → 注销记录 → 释放发现资源。
+  core->ShutdownNow();
 }
 
 }  // namespace detail

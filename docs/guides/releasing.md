@@ -14,13 +14,14 @@
 
 ## 2. 发布前检查
 
-- [ ] `bash scripts/verify.sh` 全绿（ON 全量 + 跨进程 4 组 + 无 NNG OFF 全量）。
+- [ ] `bash scripts/verify.sh` 全绿（ON 全量 + 跨进程互测 + 无 NNG OFF 全量）。
 - [ ] `doxygen Doxyfile` 无 warning；`docs/api/` 未被误提交。
 - [ ] `docs/architecture/contracts.md` 与 `known-gaps.md` 已反映本次变更。
 - [ ] 公共 API 或线协议有变更时，对应 ADR 已 Accepted 并登记在 [decisions/README.md](../decisions/README.md)。
-- [ ] `README.md` 仍 ≤120 行，能力表与实际一致。
+- [ ] README.md 仍 ≤120 行，能力表与实际一致。
 - [ ] `docs/README.md` 索引无遗漏、无死链。
 - [ ] 跨进程互测与旧版本二进制互通结论已写入发布说明（能互通 / 不通、原因、迁移方式）。
+- [ ] **关停语义有变更时必须写进发布说明的「变更与废弃」与「兼容性」**。最近一次是 ADR-0010：进程信号从「只置标志」变成「级联排空全部活实例」，`WaitForShutdown*` 在信号路径上从立即返回变成最多等到排空预算；`Runtime::Shutdown()` 返回不等于卡住的 handler 已返回，也不等于内存已归还。只写「内部重构」而不写这条，等于让使用方在信号路径上踩到行为变化。
 
 ## 3. tag 规范
 

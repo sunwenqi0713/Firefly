@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "firefly/common/log.h"
+#include "core/instance_state.h"
 #include "core/interfaces.h"
 #include "core/rpc_frame.h"
 
@@ -106,8 +107,10 @@ struct QueuedCall {
 
 struct ClientCore final : ClientHandle {
   ClientCore(std::unique_ptr<RpcRequester> requester,
-             std::shared_ptr<IRegistry> reg)
-      : requester(std::move(requester)), registry(std::move(reg)) {}
+             std::shared_ptr<IRegistry> reg, std::shared_ptr<InstanceState> st)
+      : requester(std::move(requester)),
+        registry(std::move(reg)),
+        state(std::move(st)) {}
 
   ~ClientCore() override {
     ShutdownInternal();
@@ -215,7 +218,9 @@ struct ClientCore final : ClientHandle {
     ErrorCode failure = ErrorCode::kOk;
     {
       std::lock_guard<std::mutex> pending_lock(pending_mutex_);
-      if (shutdown_requested_.load(std::memory_order_acquire)) {
+      if (shutdown_requested_.load(std::memory_order_acquire) ||
+          (state && !state->AcceptingWork())) {
+        // 实例已进入关停：不再接受新请求。已在队列里的由 RequestStop 兑现。
         failure = ErrorCode::kNotReady;
       } else {
         std::lock_guard<std::mutex> queue_lock(queue_mutex_);
@@ -323,8 +328,11 @@ struct ClientCore final : ClientHandle {
     pending->Settle(out.code, out.payload);
   }
 
-  void ShutdownInternal() {
-    if (shutdown_done_.exchange(true)) return;
+  // 停止接单并兑现全部未完成请求：幂等、不 join，可从任意线程（含回调）调用。
+  // 这是实例关停的第一段：已排队未开始的请求在这里以 kCancelled 结束，
+  // 不占用排空预算；已提交的在途请求由 Close 唤醒后按适配器状态结束。
+  void RequestStop() {
+    if (stop_requested_.exchange(true)) return;
     shutdown_requested_.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<PendingCall>> to_cancel;
     {
@@ -350,7 +358,11 @@ struct ClientCore final : ClientHandle {
     // 自然到期。兑现权在上一段已由 Cancel 取走（统一兑现 kCancelled），这里
     // 的返回值只会被 Finish 丢弃，因此不影响"每请求只兑现一次"。
     if (requester) requester->Close();
+  }
 
+  // 完整关停：停止接单 → join 两条线程 → 等在执行者里的请求全部兑现。
+  void ShutdownInternal() {
+    RequestStop();
     const bool on_io = io_thread_.joinable() &&
                        io_thread_.get_id() == std::this_thread::get_id();
     if (expiry_thread_.joinable() &&
@@ -368,6 +380,8 @@ struct ClientCore final : ClientHandle {
   std::string service_name;
   std::unique_ptr<RpcRequester> requester;
   std::shared_ptr<IRegistry> registry;
+  // 所属实例：新请求的门控与关停阶段都看它。
+  std::shared_ptr<InstanceState> state;
   // 数据面后端标识：发现查询与就绪判定都按它过滤，避免连到不兼容后端。
   std::string backend_;
 
@@ -385,7 +399,7 @@ struct ClientCore final : ClientHandle {
   std::condition_variable idle_cv_;
   std::size_t in_flight_ = 0;  // 受 pending_mutex_ 保护
   std::atomic<bool> shutdown_requested_{false};
-  std::atomic<bool> shutdown_done_{false};
+  std::atomic<bool> stop_requested_{false};
 
   std::atomic<std::uint64_t> sent_count_{0};
   std::atomic<std::uint64_t> oversize_count_{0};
@@ -399,16 +413,35 @@ Result<std::shared_ptr<ClientHandle>> CreateClientCore(
   auto injection = ResolveInjection(ctx);
   auto endpoints = injection->endpoints;
   auto registry = injection->registry;
+  auto state = injection->state;
+  if (!state->AcceptingWork()) {
+    return {nullptr, ErrorCode::kNotReady,
+            "CreateClient[service='" + service_name +
+                "']: instance is stopping (shutdown already began)"};
+  }
   auto requester = endpoints->CreateRequester();
   if (!requester) {
     return {nullptr, ErrorCode::kTransport,
             "CreateClient: endpoint create(RpcRequester) failed"};
   }
-  auto core = std::make_shared<ClientCore>(std::move(requester), registry);
+  auto core =
+      std::make_shared<ClientCore>(std::move(requester), registry, state);
   core->node_name = node_name;
   core->service_name = service_name;
   core->backend_ = endpoints->BackendName();
   core->StartIo();
+  // 实例关停：两段都只是"停止接单"，不 join——I/O 线程由适配器 Close 唤醒
+  // 后自行退出，迟到的兑现由请求状态机丢弃。
+  std::weak_ptr<ClientCore> weak = core;
+  state->RegisterEndpoint(
+      std::weak_ptr<void>(core),
+      InstanceState::EndpointHooks{
+          [weak]() {
+            if (auto self = weak.lock()) self->RequestStop();
+          },
+          [weak]() {
+            if (auto self = weak.lock()) self->RequestStop();
+          }});
   return {core, ErrorCode::kOk, ""};
 }
 

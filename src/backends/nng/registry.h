@@ -44,23 +44,31 @@ using firefly::detail::WatchCallback;
 
 const char* KindToString(Kind k);
 
-// 轻量注册中心客户端（进程单例；detail 层可由 NngRegistry 适配成 IRegistry）。
+// 轻量注册中心客户端（每个通信域一个实例；detail 层由 NngRegistry 适配成
+// IRegistry）。域与地址在构造时确定，之后冻结，不能改：
 // - 第一个成功 bind 的进程为主注册中心（REP 服务端 + PUB 广播）；
-// - 其余进程为从实例（REQ 查询/注册 + SUB 接收广播）。
+// - 其余进程为从实例（REQ 查询/注册 + SUB 接收广播）；
+// - 空域名表示默认域，请求不带域声明行，与旧版线协议逐字节一致。
 // 实现见 registry.cc（基于 NNG）。记录模型与 Watch 快照语义见 interfaces.h
-// 的 IRegistry 契约注释；Start/Stop 保留给发现层单测与 Clear 使用。
+// 的 IRegistry 契约注释；Stop 保留给发现层单测与 Clear 使用。
 class Registry final : public IRegistry {
  public:
-  static Registry& instance();
-
-  // 在首次 Start 前设置发现中心 REP/PUB 地址；空串保持默认端口。
-  static void Configure(const std::string& rep_url, const std::string& pub_url);
+  // 地址必须已解析完毕（空串会按默认端口补齐，仅用于默认域）。
+  Registry(std::string domain, std::string rep_url, std::string pub_url);
+  ~Registry() override;
 
   // 实现细节（定义于 registry.cc），仅用于 pimpl
   struct Impl;
 
   Registry(const Registry&) = delete;
   Registry& operator=(const Registry&) = delete;
+
+  /// @brief 本实例所属的通信域名（空串为默认域）。
+  const std::string& domain() const;
+  /// @brief 冻结后的发现 REP 地址。
+  const std::string& rep_url() const;
+  /// @brief 冻结后的发现 PUB 地址。
+  const std::string& pub_url() const;
 
   // 启动注册中心（幂等；失败返回 false，不抛出）
   bool Start();
@@ -80,11 +88,9 @@ class Registry final : public IRegistry {
   void Unwatch(int id) override;
   void Clear() override { Stop(); }
   RegistryStats Stats() override;
+  ErrorCode StartFailure(std::string* detail = nullptr) const override;
 
  private:
-  Registry();
-  ~Registry();
-
   // 角色装配（定义于 registry.cc）：调用方必须已持有 start_mutex_。
   // kAddressInUse 表示端口被别的实例占着，是“可以去当从实例”的正常分支；
   // kFailed 表示绑定本身出错，Start 应当失败而不是降级。
@@ -93,6 +99,9 @@ class Registry final : public IRegistry {
   bool StartAsFollowerLocked();
   // 从实例失联检测与竞选：探活失败到阈值后尝试抢占端口，抢到即接任。
   void RunCampaignLoop();
+  // 从实例启动时的域校验：主实例属于别的域（端口碰撞）或旧版主实例不理解
+  // 域声明时返回 false，调用方据此让 Start 失败。
+  bool ProbeDomainLocked();
   // 把本进程登记过的记录重发给当前主实例（幂等），用于主实例换代后的收敛。
   void ResyncLocalRecords();
   // 退出从实例角色（停 SUB 线程、关 req/sub），只由竞选线程在抢到端口后调用。

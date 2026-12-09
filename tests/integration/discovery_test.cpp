@@ -24,7 +24,8 @@ EndpointRecord Make(Kind kind, const char* name, const char* address) {
 }  // namespace
 
 int main() {
-  Registry& reg = Registry::instance();
+  Registry storage{std::string(), std::string(), std::string()};
+  Registry& reg = storage;
   if (!reg.Start()) return 1;
 
   const auto id1 = reg.Register(Make(Kind::kWriter, "chatter", "tcp://127.0.0.1:40001"));

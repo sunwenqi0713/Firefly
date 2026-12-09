@@ -94,13 +94,17 @@ std::pair<int, int> PickFreePorts() {
 }
 #endif
 
+// 固定端口：本用例在 CTest 里带 RESOURCE_LOCK 串行执行，端口不会被并发占用。
+// 用随机端口反而会落进上一个用例 TIM_WAIT 的区间，触发 follower 竞选慢路径。
+constexpr int kRepPort = 37331;
+constexpr int kPubPort = 37332;
+
 bool StartCase(const char* name) {
 #if FIREFLY_WITH_NNG
-  const auto ports = PickFreePorts();
-  if (ports.first == 0 || ports.second == 0) return false;
-  firefly::detail::ConfigureDiscovery(
-      {"tcp://127.0.0.1:" + std::to_string(ports.first),
-       "tcp://127.0.0.1:" + std::to_string(ports.second)});
+  firefly::detail::DiscoveryConfig config;
+  config.rep_url = "tcp://127.0.0.1:" + std::to_string(kRepPort);
+  config.pub_url = "tcp://127.0.0.1:" + std::to_string(kPubPort);
+  firefly::detail::ConfigureDiscovery(config);
 #else
   (void)name;
 #endif

@@ -17,6 +17,7 @@
 #include <unistd.h>
 #endif
 
+#include "core/instance_state.h"
 #include "firefly/common/log.h"
 
 namespace firefly {
@@ -74,7 +75,7 @@ bool MakeSignalPipe(int* read_fd, int* write_fd) {
 BOOL WINAPI ConsoleCtrlHandler(DWORD fdwCtrlType) {
   if (fdwCtrlType == CTRL_C_EVENT || fdwCtrlType == CTRL_BREAK_EVENT ||
       fdwCtrlType == CTRL_CLOSE_EVENT || fdwCtrlType == CTRL_SHUTDOWN_EVENT) {
-    ShutdownManager::instance().RequestShutdown();
+    ShutdownManager::instance().ShutdownAllInstancesAndWait();
     return TRUE;  // 已处理，避免被默认终止
   }
   return FALSE;
@@ -158,14 +159,36 @@ void ShutdownManager::RequestShutdown() {
   cv_.notify_all();
 }
 
+bool ShutdownManager::WaitPredicateLocked() const {
+  if (!shutdown_.load()) return false;
+  // 编程接口（firefly::Shutdown）只置标志，语义与引入实例之前一致；
+  // 信号路径级联关停，必须等所有实例真正停下（或预算耗尽被强制置停）。
+  if (!cascade_.load()) return true;
+  return detail::AllInstancesStopped();
+}
+
+void ShutdownManager::NotifyWaiters() {
+  std::lock_guard<std::mutex> lock(cv_mutex_);
+  cv_.notify_all();
+}
+
 void ShutdownManager::WaitForShutdown() {
   std::unique_lock<std::mutex> lock(cv_mutex_);
-  cv_.wait(lock, [this] { return shutdown_.load(); });
+  cv_.wait(lock, [this] { return WaitPredicateLocked(); });
 }
 
 bool ShutdownManager::WaitForShutdownFor(std::chrono::milliseconds timeout) {
   std::unique_lock<std::mutex> lock(cv_mutex_);
-  return cv_.wait_for(lock, timeout, [this] { return shutdown_.load(); });
+  return cv_.wait_for(lock, timeout, [this] { return WaitPredicateLocked(); });
+}
+
+void ShutdownManager::ShutdownAllInstancesAndWait() {
+  // 先置级联标记再置标志：等待者一旦看到标志就会去检查实例状态，
+  // 顺序反过来会让他们在实例还没开始关停时就返回。
+  cascade_.store(true, std::memory_order_release);
+  RequestShutdown();
+  detail::ShutdownAllInstances(detail::kDefaultDrainBudget);
+  NotifyWaiters();
 }
 
 #if !defined(_WIN32)
@@ -198,8 +221,8 @@ void ShutdownManager::SignalPumpLoop() {
       if (buffer[i] == kPumpStopNotification) {
         stop = true;
       } else if (buffer[i] == kShutdownNotification) {
-        // 重复信号重复置位：RequestShutdown() 幂等，等待者只被唤醒一次即可。
-        RequestShutdown();
+        // 重复信号幂等：实例关停只会驱动一次，其余调用者只等待。
+        ShutdownAllInstancesAndWait();
       }
     }
     if (stop) return;
@@ -284,6 +307,8 @@ void ShutdownManager::Clear() {
   if (!inited_.exchange(false)) {
     return;
   }
+  // 新一代运行时从「非级联」状态开始：上一轮信号不该影响 Clear 之后的等待语义。
+  cascade_.store(false, std::memory_order_release);
   RequestShutdown();
 #if !defined(_WIN32)
   // 处理器保持安装（写端常驻），但停止消费：Clear 之后到达的信号被记为

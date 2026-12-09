@@ -587,6 +587,241 @@ int NewSubLate() {
   return 0;
 }
 
+// ---------------- ADR-0010：跨进程域隔离 ----------------
+// 两侧各用一个命名域、各一对显式发现地址（由 CTest 按用例给），通道名完全相同。
+// A 侧在自己的域里同时建 subscriber 与 publisher：订阅关系成立后发布才有意义，
+// 也才能证明数据面真的通了；B 侧只订阅，一帧都不该收到。
+//
+// 用显式地址而不是派生端口，是为了让这一对端口由用例指定：派生端口写死在
+// 37600–38399 里，多进程并行时可能撞上别的用例。
+struct DomainEnv {
+  std::string name;
+  std::string rep_url;
+  std::string pub_url;
+};
+
+DomainEnv ReadDomainEnv(const char* prefix) {
+  const std::string p(prefix);
+  DomainEnv out;
+  out.name = DiscoveryUrl((p + "NAME").c_str(), "");
+  out.rep_url = DiscoveryUrl((p + "REP_URL").c_str(), "");
+  out.pub_url = DiscoveryUrl((p + "PUB_URL").c_str(), "");
+  return out;
+}
+
+std::shared_ptr<firefly::Runtime> CreateDomainRuntime(const char* prefix) {
+  const DomainEnv env = ReadDomainEnv(prefix);
+  if (env.name.empty() || env.rep_url.empty() || env.pub_url.empty()) {
+    std::fprintf(stderr, "%sNAME/REP_URL/PUB_URL must all be set\n", prefix);
+    return nullptr;
+  }
+  firefly::RuntimeOptions options;
+  options.domain = env.name;
+  options.discovery_rep_url = env.rep_url;
+  options.discovery_pub_url = env.pub_url;
+  options.drain_budget = 500ms;
+  auto created = firefly::Runtime::Create(options);
+  if (!created) {
+    std::fprintf(stderr, "create domain '%s' on %s failed: %s (code=%d)\n",
+                 env.name.c_str(), env.rep_url.c_str(),
+                 created.message.c_str(), static_cast<int>(created.code));
+    return nullptr;
+  }
+  return created.value;
+}
+
+constexpr const char* kCrossDomainChannel = "cross/domain/chatter";
+
+// A：在自己的域里订阅 + 发布，持续 2 秒。B 若误连到本域的发现中心，必然收到
+// 其中至少一帧，因此 A 不需要知道 B 的存在，负向举证交给 B。
+int DomainPub() {
+  auto runtime = CreateDomainRuntime("FIREFLY_DOMAIN_A_");
+  if (!runtime) return 140;
+  auto node = runtime->CreateNode("domain_a_node").value;
+  if (!node) return 141;
+
+  std::atomic<int> seen{0};
+  auto reader = node->CreateReader<Chatter>(
+      kCrossDomainChannel,
+      [&](const firefly::MessageContext&,
+          const std::shared_ptr<const Chatter>& msg) {
+        if (msg->seq() >= 1 && msg->seq() <= 3) seen.fetch_add(1);
+        return firefly::CallbackResult::kOk;
+      }).value;
+  auto writer = node->CreateWriter<Chatter>(kCrossDomainChannel).value;
+  if (!reader || !writer) return 142;
+
+  // 本域订阅关系成立才谈得上"发布出去了"：没有订阅者时 Write 返回
+  // kNoSubscriber，用例会空转成假绿。
+  for (int i = 0; i < 1000 && !writer->HasReader(); ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  if (!writer->HasReader() || !reader->HasWriter()) return 143;
+  std::printf("DOMAIN_A_READY\n");
+  std::fflush(stdout);
+
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    for (int seq = 1; seq <= 3; ++seq) {
+      Chatter msg;
+      msg.set_seq(seq);
+      msg.set_content("cross-domain");
+      const auto status = writer->Write(msg);
+      // 对端侧（本域订阅者）只关心有没有帧，丢弃不是错误；只拒绝真正的失败。
+      if (status != firefly::WriteStatus::kAccepted &&
+          status != firefly::WriteStatus::kNoSubscriber) {
+        return 144;
+      }
+      std::this_thread::sleep_for(50ms);
+    }
+  }
+  if (seen.load() == 0) return 145;  // 本域数据面没通，负向断言就没有意义
+  std::printf("DOMAIN_A_OK seen=%d\n", seen.load());
+  std::fflush(stdout);
+  // 留一段尾巴：B 的负向窗口按"A 已发布"来算，这里保证它覆盖完整。
+  std::this_thread::sleep_for(1500ms);
+  runtime->Shutdown(500ms);
+  return 0;
+}
+
+// B：另一个域，同一通道名。等到 A 发布完（含尾巴）为止，一帧都不该到。
+int DomainSub() {
+  auto runtime = CreateDomainRuntime("FIREFLY_DOMAIN_B_");
+  if (!runtime) return 150;
+  auto node = runtime->CreateNode("domain_b_node").value;
+  if (!node) return 151;
+
+  std::atomic<int> hits{0};
+  std::atomic<int> last_seq{0};
+  auto reader = node->CreateReader<Chatter>(
+      kCrossDomainChannel,
+      [&](const firefly::MessageContext&,
+          const std::shared_ptr<const Chatter>& msg) {
+        last_seq.store(msg->seq());
+        hits.fetch_add(1);
+        return firefly::CallbackResult::kOk;
+      }).value;
+  if (!reader) return 152;
+  // 本域没有 writer，等不到 HasWriter；只给 SUB 端点一点时间完成订阅。
+  std::this_thread::sleep_for(500ms);
+  std::printf("DOMAIN_B_READY\n");
+  std::fflush(stdout);
+
+  // A 侧发布 2 秒 + 1.5 秒尾巴；这里留 4.5 秒覆盖整段。
+  std::this_thread::sleep_for(4500ms);
+  if (hits.load() != 0) {
+    std::printf("CROSS_DOMAIN_LEAK hits=%d last_seq=%d\n", hits.load(),
+                last_seq.load());
+    std::fflush(stdout);
+    return 153;
+  }
+  std::printf("DOMAIN_B_OK\n");
+  std::fflush(stdout);
+  runtime->Shutdown(500ms);
+  return 0;
+}
+
+// ---------------- ADR-0010：两个域争用同一对端口 ----------------
+// 前半（cross_domain_pair）证明「不同地址的域互不可见」；这里证明另一半：
+// 两个域被指到同一对端口时，后到者必须**明确失败**（kInvalidConfig，且说清
+// 端口属于哪个域），而不是静默加入对方的发现中心，先到者也不受影响。
+constexpr const char* kClashChannel = "clash/domain/chatter";
+constexpr const char* kClashLateChannel = "clash/domain/late";
+
+// B（先启动）：占住端口成为本域主实例，登记订阅+发布后挂住。对端会在 READY
+// 之后启动并尝试在同一对端口上注册——它必须失败。
+int DomainHold() {
+  auto runtime = CreateDomainRuntime("FIREFLY_DOMAIN_OWNER_");
+  if (!runtime) return 160;
+  auto node = runtime->CreateNode("domain_owner_node").value;
+  if (!node) return 161;
+
+  auto reader = node->CreateReader<Chatter>(
+      kClashChannel,
+      [](const firefly::MessageContext&,
+         const std::shared_ptr<const Chatter>&) {
+        return firefly::CallbackResult::kOk;
+      }).value;
+  auto writer = node->CreateWriter<Chatter>(kClashChannel).value;
+  if (!reader || !writer) return 162;
+  // 本域的订阅关系成立才说明这张表真的在服务，后续"仍然可用"才有对照。
+  for (int i = 0; i < 1000 && !writer->HasReader(); ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  if (!writer->HasReader()) return 163;
+  std::printf("DOMAIN_OWNER_READY\n");
+  std::fflush(stdout);
+
+  // 对端在这段时间里启动、拨号、被判域不符并失败（毫秒级，留 3 秒足够）。
+  std::this_thread::sleep_for(3000ms);
+
+  // 隔离复核一：自己的记录还在，没被对端的失败连带清掉。
+  if (!writer->HasReader()) {
+    std::printf("DOMAIN_OWNER_LOST_RECORD\n");
+    std::fflush(stdout);
+    return 164;
+  }
+  // 隔离复核二：主实例身份没让出去，仍能接受新注册。
+  auto late_reader = node->CreateReader<Chatter>(
+      kClashLateChannel,
+      [](const firefly::MessageContext&,
+         const std::shared_ptr<const Chatter>&) {
+        return firefly::CallbackResult::kOk;
+      }).value;
+  auto late_writer = node->CreateWriter<Chatter>(kClashLateChannel).value;
+  if (!late_reader || !late_writer) {
+    std::printf("DOMAIN_OWNER_REJECTS_NEW\n");
+    std::fflush(stdout);
+    return 165;
+  }
+  for (int i = 0; i < 1000 && !late_writer->HasReader(); ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
+  if (!late_writer->HasReader() || !runtime->OK()) return 166;
+  std::printf("DOMAIN_OWNER_OK\n");
+  std::fflush(stdout);
+  runtime->Shutdown(500ms);
+  return 0;
+}
+
+// A（后启动）：另一个域，发现地址与 B 完全相同。第一个端点创建就必须失败：
+// 端口归 B 的域所有，本实例永远无法在这里服务。
+int DomainClash() {
+  auto runtime = CreateDomainRuntime("FIREFLY_DOMAIN_INTRUDER_");
+  if (!runtime) return 170;
+  auto node = runtime->CreateNode("domain_intruder_node").value;
+  if (!node) return 171;
+
+  auto created = node->CreateWriter<Chatter>(kClashChannel);
+  if (created) {
+    // 成了意味着两个域静默共用了同一张表——正是这条用例要防的形态。
+    std::printf("DOMAIN_CLASH_UNEXPECTED_OK\n");
+    std::fflush(stdout);
+    return 172;
+  }
+  if (created.code != firefly::ErrorCode::kInvalidConfig) {
+    std::printf("DOMAIN_CLASH_WRONG_CODE code=%d\n",
+                static_cast<int>(created.code));
+    std::printf("%s\n", created.message.c_str());
+    std::fflush(stdout);
+    return 173;
+  }
+  // 光说"失败"不够：运维要知道撞的是哪个域。报错必须带上对方的域名。
+  const std::string owner = DiscoveryUrl("FIREFLY_DOMAIN_OWNER_NAME", "");
+  if (owner.empty() ||
+      created.message.find("domain '" + owner + "'") == std::string::npos) {
+    std::printf("DOMAIN_CLASH_NO_OWNER owner=%s\n", owner.c_str());
+    std::printf("%s\n", created.message.c_str());
+    std::fflush(stdout);
+    return 174;
+  }
+  std::printf("DOMAIN_CLASH_OK code=%d\n", static_cast<int>(created.code));
+  std::printf("%s\n", created.message.c_str());
+  std::fflush(stdout);
+  runtime->Shutdown(500ms);
+  return 0;
+}
+
 // ---------------- 2.1 故障转移用例的三个角色 ----------------
 // 注册中心的主/从没有对外查询接口，只能按可观察行为区分：主实例的 Query
 // 读本地快照恒为 kOk；从实例要走线往返，主实例消失后必然不再是 kOk。
@@ -817,6 +1052,11 @@ int main(int argc, char** argv) {
   // 发现协议模式自行管理 Init/Clear（raw NNG 端点需要精确控制主/从角色）。
   if (mode == "legacy_reg_client") return LegacyRegClient();
   if (mode == "legacy_reg_primary") return LegacyRegPrimary();
+  // 域隔离模式自己持有 Runtime，也不走默认域：否则会顺带占掉默认端口。
+  if (mode == "domain_pub") return DomainPub();
+  if (mode == "domain_sub") return DomainSub();
+  if (mode == "domain_hold") return DomainHold();
+  if (mode == "domain_clash") return DomainClash();
   if (!firefly::Init(("interop_" + mode).c_str())) return 91;
   int rc = 92;
   if (mode == "legacy_pub") rc = LegacyPub();

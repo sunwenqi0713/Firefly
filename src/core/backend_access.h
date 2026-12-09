@@ -20,6 +20,7 @@ std::shared_ptr<IRegistry> MakeMemoryRegistry();
 // NNG 后端：只在 FIREFLY_WITH_NNG=ON 时由 nng backend object 导出。
 #if FIREFLY_WITH_NNG
 std::shared_ptr<IEndpointFactory> MakeNngEndpointFactory();
+// 默认域正在使用的注册中心实例（不新建域，也不改变端口）。
 std::shared_ptr<IRegistry> MakeNngRegistry();
 #endif
 

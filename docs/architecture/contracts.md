@@ -16,7 +16,7 @@
 
 **并发创建同名端点只有一次成功。** 查重与占位在同一临界区内完成，创建成功后再落表；因此在「查重 → 初始化 → 落表」窗口内到达的同名请求不会一起成功，而是返回 `kDuplicate`。落表前释放占位，落表后名字即可被 `DeleteXxx()` 或最后一个外部引用释放所回收。
 
-**全局 `Shutdown()` 只置标志，不级联关闭端点。** 应用需自行停止端点再调用 `Clear()`；该限制见 [known-gaps.md](known-gaps.md) G7。
+**`firefly::Shutdown()` 只置进程标志，不级联关闭端点。** 应用需自行停止端点再调用 `Clear()`；该限制见 [known-gaps.md](known-gaps.md) G7。实例级入口（`Runtime::Shutdown()`）同样不级联到别的实例，但它**会**按实例收敛自己的端点，见 §2.1。
 
 ## 2. 启动与关停次序
 
@@ -24,7 +24,21 @@
 2. 停止 Reader 或 Service：先阻止接收循环继续运行，调用角色 `Close()` 唤醒阻塞操作，再等待非当前工作线程退出并解除发现关系。若在自身回调线程上触发关闭，跳过等待自身的步骤，循环在回调返回后退出。
 3. Client 关闭：停止接纳，以 `kCancelled` 兑现全部排队与在途请求（每条只兑现一次），关闭适配器唤醒仍在 `Exchange` 里的 I/O，再等待执行者退出。关停不等待在途请求自然到期，因此也不受发现查询与传输等待支配。
 4. 全局 `Shutdown()` 触发进程级信号；应用用端点级关闭控制已有通信，随后调用 `Clear()`。全局清理重置默认发现并等待已登记的 Reader 与 Service 的在途回调。释放资源后要停止后续派发，应先关闭相应端点。
-5. `Init()` 安装进程级信号处理。Windows 用 `SetConsoleCtrlHandler`；POSIX 用 `SIGINT`/`SIGTERM`，处理器**只**向非阻塞 self-pipe 写通知字节，由普通线程读出后置关停标志，因此信号可在任意线程到达而不触发加锁。重复信号是幂等的。`Clear()` 停止读取线程但保留处理器；这期间到达的信号被丢弃，下一次 `Init()` 启动时清空，不会让新一代运行时立刻处于关停态。管道创建、读取线程或 `sigaction` 安装失败时 `Init()` 返回 false 且不安装处理器，保持默认终止语义。
+5. `Init()` 安装进程级信号处理。Windows 用 `SetConsoleCtrlHandler`；POSIX 用 `SIGINT`/`SIGTERM`，处理器**只**向非阻塞 self-pipe 写通知字节，由普通线程读出后置关停标志并级联排空全部活实例（语义见 §2.1），因此信号可在任意线程到达而不触发加锁。重复信号是幂等的。`Clear()` 停止读取线程但保留处理器；这期间到达的信号被丢弃，下一次 `Init()` 启动时清空，不会让新一代运行时立刻处于关停态。管道创建、读取线程或 `sigaction` 安装失败时 `Init()` 返回 false 且不安装处理器，保持默认终止语义。
+
+### 2.1 实例作用域与有界排空
+
+**域是隔离与生命周期的单位。** `RuntimeOptions` 给出域名与一对发现地址；同名域在一个进程内只能绑定一对地址，第二次用不同地址创建同名域直接失败（`Runtime::Create` 返回 `kInvalidConfig`，`message` 指明冲突）。两个进程把**不同**域名指到同一对地址时，后到的那个进程在第一个端点创建处失败：`kInvalidConfig`，`message` 指明该地址属于哪个域。**两条路径都不得静默加入对方的发现中心**——发现端口被另一个域占着时，本实例永远无法在那里服务，重试没有意义。域上下文（发现中心）按**显式租约计数**共享：每个 `Runtime` 持有一份租约，归零时才 `Clear()` 并释放发现端口——不能依赖 `shared_ptr` 引用计数，因为 Node 与端点也持有同一个 registry。空域名是「默认域」，`Init()`/`Clear()` 是它的门面，签名不变。
+
+**关停四态不可逆**：`kRunning → kStopping → kDraining → kStopped`。
+
+- 进入 `kStopping` 的瞬间起，本实例内四个 `Create*` 与 `Node` 的端点工厂一律 `kNotReady`；已在途的请求与回调照旧跑完。
+- **两段式端点关停**：`stop`（停止接单、不 join、保持应答路径可用）→ 排空 → `shutdown`（注销记录、释放端口、关 socket）。原因是 `join` 会等卡在用户 handler 里的线程，而 handler 不可中断。
+- **只排空可排空回调**：RPC handler 有调用方在等回复，属 drainable；订阅回调没有等待方，不参与排空（否则关停被拖长到预算上限）。排空等待覆盖「handler + 应答发出」整段，而不是 handler 返回即返回。
+- **预算是绝对截止时间，只能缩短**：`Shutdown()` 幂等，多次调用取 `min(已有截止, now + 新预算)`，卡住的 handler 不能靠后来者续命。到期即进入 `kStopped`，不等 handler。
+- **回调内触发关停不等自己**：handler 里调用 `Shutdown()` 会跳过排空等待（当前栈就是它自己），否则必然耗到预算。
+- **编程接口不级联，信号级联**：`Runtime::Shutdown()` 与 `Clear()` 只收敛目标实例（`Clear()` 收敛默认域实例），进程标志与别的实例不受影响。进程级信号是「进程要走」，因此级联驱动全部活实例，并且共享同一绝对截止时间，总耗时约等于最慢的那个 handler 而不是实例数 × 预算。
+- **存活句柄的确定答案**：实例关停后 `Writer::Write()` 返回 `kTransportError`（先判关停再判有无订阅者）、`Client::SendRequest()` 与全部 `Create*` 返回 `kNotReady`、`Reader` 回调不再派发。
 
 ## 3. 并发与执行位置
 
@@ -140,7 +154,8 @@ stateDiagram-v2
 - 一次 `Exchange` **至多投递一次**：不得启用承载协议自身的自动重发（NNG req0 的 `REQ_RESENDTIME` 须设为 0）。重发会让同一次调用二次进入服务端 handler，破坏"取消只影响本地等待"与"每次调用只执行一次"的可预期性。
 - `UpdatePublishers` 收到**当前地址全集**：适配器自行去重、建连、断开已移除地址；重复传入同一集合必须是 no-op；空串地址忽略。
 - `ReplyToken` **不透明**：只有虚析构函数，具体类型留在适配器内。Core 只把 `Receive` 产出的 `unique_ptr` 原样交给 `Reply`（或让它在超时路径析构）。
-- 四角色的 `Close()` 都**幂等且可跨线程调用**：返回后任何阻塞 I/O 已被唤醒并以 `kClosed` 结束；此后新调用立即返回 `kClosed`。
+- 四角色的 `Close()` 都**幂等且可跨线程调用**：返回后任何阻塞 I/O 已被唤醒并以 `kClosed` 结束；此后新调用立即返回 `kClosed`（含 `RpcResponder::Reply()`，两个后端一致）。
+- **已经写出的最后一帧不许被关停吞掉。** NNG 关闭 socket 会取消该 pipe 上挂起的读，内核于是以 RST 而非 FIN 中止连接，对端尚未取走的已收数据被一并丢弃——调用方看到的是传输错误而不是业务结果。应答端因此在关停前给最近一次应答留一个**有限的刷出窗口**（对端在自己的轮询粒度内就会把帧取进用户态），并按「最近一次应答的时刻」计算剩余窗口，空闲已久的关停不付这份代价。
 - 所有后端错误**必须收口**到 `TransferStatus`（`kOk/kTimeout/kClosed/kWouldBlock/kIoError/kInvalidArgument`）。后端专有错误码（如 `NNG_EAGAIN`）不得跨过适配器边界。
 - 载荷是**字节串**：Pub/Sub 为序列化后的 protobuf，RPC 为 `FFRP` 帧。适配器不解析业务内容，也不解析响应帧里的业务 `ErrorCode`。
 - 接收方向有**分配之前的硬上限**：订阅端与响应端的接收 socket 在建立任何 listener/dialer 之前设置 `NNG_OPT_RECVMAXSZ`（订阅端为负载上限，RPC 端为负载上限 + 帧头），设置后立即回读校验，不一致或设置失败都让**建端失败**，不得静默降级为"不限"。这样对端声称要发一个巨大消息时不会被本进程分配；被丢弃的帧在接收侧不可观测，因此不计入 `EndpointStats::oversize`。
@@ -154,6 +169,8 @@ stateDiagram-v2
 | `kWouldBlock` | `kQueueFull` | `kQueueFull` |
 | `kClosed` | `kTransportError` | `kNotReady` |
 | `kTimeout` | — | `kTimeout`（预算耗尽或传输等待超时） |
+
+实例进入关停后不再触碰传输：`Writer::Write()` 先判实例/端点关停再判有无订阅者，因此返回 `kTransportError` 而不是 `kNoSubscriber`；`Client::SendRequest()` 与新建端点在 `kStopping` 起返回 `kNotReady`；同实例内尚未提交的请求以 `kCancelled` 兑现。
 
 RPC 响应解码失败走 `kSerialization`；业务错误由响应帧携带的 `ErrorCode` 表达，与传输错误严格区分。`kCancelled` 是本地终态，不进入协议帧。
 
@@ -201,7 +218,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 旧版进程与新版进程双向 Pub/Sub 与 RPC 互通 | `cross_pubsub_legacy_to_new`、`cross_pubsub_new_to_legacy`、`cross_rpc_legacy_to_new`、`cross_rpc_new_to_legacy` |
 | 数据端点由操作系统分配端口：发布地址可拨号、端口互不重复、释放后可重新监听 | `port_allocation_test` |
 | `Bind` 失败带后端错误细节；回读不可解析（含 `:0`）时不发布地址 | `port_allocation_test` |
-| POSIX 信号只做异步信号安全通知；重复信号与 `Clear()` 后重新 `Init()` 都能再次等待关停 | `signal_shutdown_test`（仅 POSIX 构建） |
+| POSIX 信号只做异步信号安全通知；信号路径级联关停全部活实例——等待只在所有实例停在 `kStopped` 之后返回；重复信号与 `Clear()` 后重新 `Init()` 都能再次等待关停；卡住的 handler 由排空预算兜底（等待在预算附近返回，不陪它耗到自然结束） | `signal_shutdown_test`（仅 POSIX 构建：`sigint_then_sigterm`、`repeated_signals`、`drain_budget_bound`） |
 | 同名不同后端的端点并存时，注册、查询、快照、就绪判定与 RPC 选路使用同一后端规则 | `backend_filter_test`（ON/OFF 双后端） |
 | 尺寸上限按负载字节数判定：恰好等于上限可投递、空消息合法、超一个字节即拒且不发 | `message_size_test`（ON/OFF 双后端：`exact_limit_delivered`、`empty_payload_delivered`、`one_byte_over_rejected`） |
 | RPC 请求超限本地拒绝（服务端 0 次）；响应超限改回错误帧，调用方拿到 `kMessageTooLarge` | `message_size_test`（`rpc_request_over_limit`、`rpc_response_over_limit`） |
@@ -210,6 +227,12 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 历史缓存覆盖的精确计数：`evicted` 每次挤出加 1，`history_capacity` 等于生效 depth | `stats_test`、`registry_contract_test::stats_counters` |
 | 注册中心计数：注册/注销/查询结局/派发次数可观测，`Clear()` 后归零 | `registry_contract_test::stats_counters`（ON/OFF 双后端） |
 | 公开 target 自带 `cxx_std_17`，Protobuf 按 CONFIG → MODULE 回退，安装后 `find_package` 与 `add_subdirectory` 都能消费 | `scripts/check_install.sh` + `tests/downstream`（构建门禁，非 CTest） |
+| 同名域只能绑一对发现地址；不同域的记录互不可见，且同名通道/服务的**数据面**也不交叉（发布不跨域、请求只落到本域服务） | `domain_isolation_test`（`TestIsolation`、`TestEndpointIsolation`）、`cross_domain_pair`（跨进程） |
+| 两个域被指到同一对端口时，后到者以 `kInvalidConfig` 明确失败并报出该地址属于哪个域（不静默加入对方发现中心），先到者的记录与主实例身份不受影响 | `cross_domain_clash`（跨进程） |
+| 实例关停不波及别的实例与进程标志；关停期拒绝新建；重复关停幂等且不延长预算 | `runtime_shutdown_test::TestIndependentInstances`、`TestRejectWhileStopping` |
+| 已进入 handler 的请求在预算内跑完并回复；预算耗尽时关停按时返回，同实例调用方以 `kCancelled` 结束 | `runtime_shutdown_test::TestDrainRepliesWithinBudget`、`TestBudgetExhausted` |
+| 回调内触发关停不死锁，且关停后的应答不再送出 | `runtime_shutdown_test::TestShutdownFromCallback` |
+| 关停后存活句柄的确定答案；实例独占的发现端口在关停后释放 | `runtime_shutdown_test::TestHandleAfterShutdown`、`TestPortReleasedAfterShutdown` |
 
 测试分组、运行命令与跨进程端口约定见 [guides/testing.md](../guides/testing.md)。
 

@@ -116,9 +116,9 @@ NNG 错误（`nng_listen` 或 `NNG_OPT_URL` 回读步骤与错误码），创建
 | --- | --- | --- |
 | `core-tests` | 两种开关 | 不直接依赖 NNG 的测试；OFF 时默认注入为内存 |
 | `nng-tests` | 仅 ON | `discovery_test`、`port_allocation_test`、`interop_helper`、共享契约的 NNG 实例 |
-| `posix-signals` | 仅 POSIX | `signal_shutdown_test`：子进程收 SIGINT/SIGTERM、重复信号、`Clear()` 后重新 `Init()` |
+| `posix-signals` | 仅 POSIX | `signal_shutdown_test`：子进程收 SIGINT/SIGTERM、重复信号、`Clear()` 后重新 `Init()`、信号级联到显式实例、排空预算兜底 |
 | `shared-backend-contract` | 内存实例始终；NNG 实例仅 ON | 同一份 `tests/contract/backend_contract_test.cpp` 两实例 |
-| `cross-process` | 仅 ON | 7 个两进程 CTest，端口对 37501–37514，`*_READY` 启动屏障，计数由 `scripts/verify.sh` 从 CTest 注册表读取 |
+| `cross-process` | 仅 ON | 9 个两进程 CTest：端口对 37501–37514 与 37523–37528，`*_READY` 启动屏障，计数由 `scripts/verify.sh` 从 CTest 注册表读取 |
 
 `-DBUILD_TESTING=OFF` 时以上分组全部不生成，`ctest` 显示 `Total Tests: 0`。
 

@@ -353,6 +353,9 @@ class MemoryResponder final : public RpcResponder {
   TransferStatus Reply(std::unique_ptr<ReplyToken> token,
                        const std::string& frame, Deadline deadline) override {
     (void)deadline;
+    // 与 nng 后端对齐：已关停的应答端一律拒绝应答，不把响应交给可能已被
+    // 清理的请求盒。关停后迟到的应答对调用方就是"没有答案"，而不是成功。
+    if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
     auto* memory_token = dynamic_cast<MemoryReplyToken*>(token.get());
     if (memory_token == nullptr || memory_token->Owner() != target_) {
       return TransferStatus::kInvalidArgument;

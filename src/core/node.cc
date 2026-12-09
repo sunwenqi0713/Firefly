@@ -5,6 +5,8 @@
 #include <utility>
 
 #include "firefly/common/log.h"
+#include "core/injection.h"
+#include "core/instance_state.h"
 #include "core/runtime.h"
 
 namespace firefly {
@@ -25,20 +27,44 @@ Result<std::unique_ptr<Node>> CreateNode(
     return R{nullptr, ErrorCode::kInvalidName,
              "CreateNode[node='" + node_name + "']: invalid node name"};
   }
-  // 进程内查重：复用 ShutdownManager 单例的节点名注册表（阶段二任务4）。
-  if (!runtime::ShutdownManager::instance().RegisterNode(node_name)) {
+  // 解析到某个实例：节点名查重与关停门控都以该实例为范围（ADR-0010 第 15 条）。
+  auto injection = detail::ResolveInjection(ctx);
+  if (!injection->state || !injection->state->AcceptingWork() ||
+      !runtime::ShutdownManager::instance().OK()) {
+    return R{nullptr, ErrorCode::kNotReady,
+             "CreateNode[node='" + node_name +
+                 "']: instance is stopping or the process is shutting down"};
+  }
+  if (!injection->state->RegisterNode(node_name)) {
     return R{nullptr, ErrorCode::kDuplicate,
              "CreateNode[node='" + node_name +
-                 "']: a Node with this name already exists in this process"};
+                 "']: a Node with this name already exists in this instance"};
   }
-  return R{std::unique_ptr<Node>(new Node(node_name, name_space, ctx)),
+  // 保存已解析的上下文：节点属于创建它的实例，不随默认实例重建而改换装配。
+  return R{std::unique_ptr<Node>(
+               new Node(node_name, name_space, injection)),
            ErrorCode::kOk, ""};
 }
 
 Node::Node(const std::string& node_name, const std::string& name_space,
            const std::shared_ptr<detail::InjectionContext>& ctx)
-    : node_name_(node_name), name_space_(name_space), ctx_(ctx), impl_(new Impl) {
-  FY_INFO("node[%s] created", node_name_.c_str());
+    : node_name_(node_name),
+      name_space_(name_space),
+      ctx_(ctx),
+      impl_(new Impl) {
+  if (ctx_) state_ = ctx_->state;
+  auto domain = ctx_ ? ctx_->domain : std::string();
+  auto instance = ctx_ && ctx_->state ? ctx_->state->id() : std::string("i0");
+  FY_INFO("node[%s] created (instance=%s%s%s)", node_name_.c_str(),
+          instance.c_str(), domain.empty() ? "" : ", domain=",
+          domain.c_str());
+}
+
+bool Node::Ready() const {
+  // 两个条件都要：进程仍在运行（未 Init 或已 Shutdown 时一律 kNotReady，
+  // 与引入实例之前一致），且本实例没有进入关停。
+  if (!runtime::ShutdownManager::instance().OK()) return false;
+  return !state_ || state_->AcceptingWork();
 }
 
 Node::~Node() {
@@ -49,7 +75,7 @@ Node::~Node() {
   for (auto& kv : readers_) {
     kv.second->Shutdown();
   }
-  runtime::ShutdownManager::instance().UnregisterNode(node_name_);
+  if (state_) state_->UnregisterNode(node_name_);
   FY_INFO("node[%s] destroyed", node_name_.c_str());
 }
 

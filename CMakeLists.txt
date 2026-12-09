@@ -49,7 +49,10 @@ target_include_directories(firefly_internal INTERFACE
 # ---------------- Core object 集合：不得出现 <nng/...> 或 NNG 符号 ----------------
 add_library(firefly_core_objects OBJECT
     src/runtime/init.cc
+    src/runtime/instance.cc
     src/runtime/runtime.cc
+    src/core/domain.cc
+    src/core/instance_state.cc
     src/core/log.cc
     src/core/endpoint_id.cc
     src/core/writer_core.cc
@@ -291,6 +294,7 @@ add_firefly_test(firefly_deprecated_compat_test tests/deprecated_compat_test.cpp
 
 # 阶段二验收：关停 / 取消 / 查重 / 端点生命周期 / 回调契约
 add_firefly_test(firefly_shutdown_test tests/shutdown_test.cpp)
+add_firefly_test(firefly_runtime_shutdown_test tests/runtime_shutdown_test.cpp)
 add_firefly_test(firefly_request_cancel_test tests/request_cancel_test.cpp)
 add_firefly_test(firefly_duplicate_test tests/duplicate_test.cpp)
 add_firefly_test(firefly_endpoint_lifecycle_test tests/endpoint_lifecycle_test.cpp)
@@ -335,6 +339,13 @@ if(FIREFLY_WITH_NNG)
   # G3 回归：发现查询按调用方 deadline 超时，不等到发现层默认的 500ms。
   add_test(NAME follower_query_budget
            COMMAND firefly_follower_reconcile_test query-budget)
+
+  # 域隔离：两个命名域同进程互不可见，端口碰撞与无声明请求显式失败。
+  add_executable(firefly_domain_isolation_test
+      tests/contract/domain_isolation_test.cpp)
+  target_link_libraries(firefly_domain_isolation_test PRIVATE firefly test_messages)
+  use_firefly_internal(firefly_domain_isolation_test)
+  add_test(NAME domain_isolation_test COMMAND firefly_domain_isolation_test)
 endif()
 
 # 共享后端契约：同一测试源分别用内存与 NNG 显式后端各跑一遍。
@@ -413,6 +424,29 @@ if(FIREFLY_WITH_NNG)
       new_sub_late new_pub_first NEW_SUB_LATE_OK NEW_PUB_FIRST_OK
       37513 37514 NEW_PUB_FIRST_READY)
 
+  # ADR-0010：两进程不同域、同一通道名，互不发现。两侧各用一个命名域与自己的
+  # 发现地址（同一用例里两对端口），B 侧一帧都不该收到——这是"记录隔离"之外
+  # 的数据面举证。B 先起（打印 READY）再起 A，B 因此成为自己域的主实例。
+  add_test(NAME cross_domain_pair
+           COMMAND ${Python3_EXECUTABLE}
+                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_interop_pair.py
+                   $<TARGET_FILE:firefly_interop_helper>
+                   domain_pub domain_sub DOMAIN_A_OK DOMAIN_B_OK DOMAIN_B_READY)
+  set_tests_properties(cross_domain_pair PROPERTIES ENVIRONMENT
+      "FIREFLY_DOMAIN_A_NAME=cross-domain-a;FIREFLY_DOMAIN_A_REP_URL=tcp://127.0.0.1:37523;FIREFLY_DOMAIN_A_PUB_URL=tcp://127.0.0.1:37524;FIREFLY_DOMAIN_B_NAME=cross-domain-b;FIREFLY_DOMAIN_B_REP_URL=tcp://127.0.0.1:37525;FIREFLY_DOMAIN_B_PUB_URL=tcp://127.0.0.1:37526")
+
+  # ADR-0010 另一半：两个域被指到同一对端口时，后到者必须明确失败。两侧域名
+  # 不同、地址相同（37527/37528）；owner 先起并占住端口，intruder 随后必须以
+  # kInvalidConfig 失败且报出对方域名，owner 的记录与主实例身份都不受影响。
+  add_test(NAME cross_domain_clash
+           COMMAND ${Python3_EXECUTABLE}
+                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_interop_pair.py
+                   $<TARGET_FILE:firefly_interop_helper>
+                   domain_clash domain_hold DOMAIN_CLASH_OK DOMAIN_OWNER_OK
+                   DOMAIN_OWNER_READY)
+  set_tests_properties(cross_domain_clash PROPERTIES ENVIRONMENT
+      "FIREFLY_DOMAIN_OWNER_NAME=cross-domain-owner;FIREFLY_DOMAIN_OWNER_REP_URL=tcp://127.0.0.1:37527;FIREFLY_DOMAIN_OWNER_PUB_URL=tcp://127.0.0.1:37528;FIREFLY_DOMAIN_INTRUDER_NAME=cross-domain-intruder;FIREFLY_DOMAIN_INTRUDER_REP_URL=tcp://127.0.0.1:37527;FIREFLY_DOMAIN_INTRUDER_PUB_URL=tcp://127.0.0.1:37528")
+
   # 2.1：主实例被强杀后，从实例应当接任并把发现服务恢复给新进程。
   # 三进程编排不适合 add_interop_pair，单独调用编排脚本。
   add_test(NAME cross_registry_failover
@@ -476,10 +510,11 @@ set(FIREFLY_PORT_LOCK_TESTS
     deprecated_compat_test shutdown_test request_cancel_test duplicate_test
     endpoint_lifecycle_test callback_contract_test callback_context_test
     stats_test fake_transport_test creation_failure_test clear_wait_test review_regression_test
-    concurrency_contract_test registry_contract_test backend_filter_test)
+    concurrency_contract_test registry_contract_test backend_filter_test
+    runtime_shutdown_test)
 if(FIREFLY_WITH_NNG)
   list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test
-      rpc_reconnect_test)
+      rpc_reconnect_test domain_isolation_test)
 endif()
 if(NOT WIN32)
   list(APPEND FIREFLY_PORT_LOCK_TESTS signal_shutdown_test)

@@ -9,7 +9,7 @@
 | 公共 API | [include/firefly/](../../include/firefly/) | `Node`、读写端点、RPC 端点、消息 traits、错误类型。模板经 [endpoint_api.h](../../include/firefly/detail/endpoint_api.h) 调用类型擦除的 Core |
 | Core | [src/core/](../../src/core/) | 准人、缓存、请求队列、回调派发、错误映射、资源释放。传输入口 [transport.h](../../src/core/transport.h)，发现入口 [registry.h](../../src/core/registry.h) |
 | 后端 | [src/backends/nng/](../../src/backends/nng/)、[src/backends/memory/](../../src/backends/memory/) | 分别实现四角色与发现。NNG 地址、socket 操作、协议状态与原始返回码归对应后端 |
-| 运行时 | [src/runtime/](../../src/runtime/) | 进程初始化、关停信号、全局清理。[InjectionContext](../../src/core/injection.h) 携带工厂与 Registry，缺省字段由默认注入补齐 |
+| 运行时 | [src/runtime/](../../src/runtime/) | 进程初始化、关停信号、全局清理、实例装配（`Runtime`）。实例状态机 [instance_state.h](../../src/core/instance_state.h) 是四个 Core 与实例入口共用的关停基础。[InjectionContext](../../src/core/injection.h) 携带工厂、Registry 与实例状态，缺省字段由默认注入补齐 |
 | 测试 | [tests/](../../tests/) | `contract/` 行为契约、`integration/` 端到端与跨进程、`support/` 共享 `.proto` 与消息 |
 | 工具 | [scripts/](../../scripts/)、[tools/](../../tools/) | `verify.sh` 验收、`check_no_leak.py` 公共头泄漏检查 |
 
@@ -26,7 +26,7 @@
 
 | CMake target | 组成 | 依赖 |
 | --- | --- | --- |
-| `firefly_core_objects`（OBJECT） | `src/core/*_core.cc`、`node.cc`、`endpoint_id.cc`、`log.cc`、`rpc_frame.h`、`src/runtime/*.cc` | protobuf、Threads |
+| `firefly_core_objects`（OBJECT） | `src/core/*_core.cc`、`node.cc`、`instance_state.cc`、`endpoint_id.cc`、`log.cc`、`rpc_frame.h`、`src/runtime/*.cc` | protobuf、Threads |
 | `firefly_memory_role_objects`（OBJECT） | `src/backends/memory/{transport,registry}.cc` | protobuf、Threads |
 | `firefly_memory_injection_objects`（OBJECT） | `src/backends/memory/injection.cc` | 同上 |
 | `firefly_nng_role_objects`（OBJECT，仅 ON） | `src/backends/nng/{transport,registry}.cc`、`net.h` | `nng::nng` |

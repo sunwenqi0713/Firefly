@@ -196,8 +196,8 @@ int main(int argc, char** argv) {
   // 验证初始快照来自对主实例的主动查询。
   if (!escaped) primary.SetRecords({{7, "tcp://127.0.0.1:40901"}});
 
-  Registry::Configure(primary.rep_url(), primary.pub_url());
-  Registry& reg = Registry::instance();
+  Registry storage{std::string(), primary.rep_url(), primary.pub_url()};
+  Registry& reg = storage;
   if (!reg.Start()) return 2;
 
   // 通道名含 '|' 与 '\'：公开名称校验允许它们，广播必须转义字段才不会错位。

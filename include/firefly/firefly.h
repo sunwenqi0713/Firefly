@@ -6,6 +6,7 @@
 
 #include "firefly/init.h"
 #include "firefly/node/node.h"
+#include "firefly/runtime.h"
 
 /// @file firefly.h
 /// @brief 库的单一入口头文件，包含初始化接口与节点定义。
@@ -15,6 +16,7 @@
 
 #include "firefly/init.h"
 #include "firefly/node/node.h"
+#include "firefly/runtime.h"
 
 /*
  * 典型用法：所有工厂都返回 Result，取 value 前先判断 bool。

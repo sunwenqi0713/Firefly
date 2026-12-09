@@ -108,6 +108,14 @@ WriteStatus WriterWriteBytes(WriterHandle* handle, const std::string& bytes);
 /// @return 有已注册的 Reader 时返回 true；句柄为空或已关闭时返回 false。
 bool WriterHasReader(const WriterHandle* handle);
 
+/// @brief 查询发布端点是否已停止受理。
+/// @param[in] handle 发布端点句柄。
+/// @return 已关停（含实例关停的第一段）或句柄为空时返回 true。
+/// @note 与 WriterHasReader() 的区别在于"未关闭但恰好没有订阅者"。模板壳需要
+///       先区分这两种情况，才能让关停后的 Write() 返回 kTransportError 而不是
+///       kNoSubscriber。
+bool WriterIsClosed(const WriterHandle* handle);
+
 /// @brief 取发布端点的累计统计。
 /// @param[in] handle 发布端点句柄；为空时返回全零。
 EndpointStats WriterStats(const WriterHandle* handle);

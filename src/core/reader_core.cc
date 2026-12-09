@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "firefly/common/log.h"
+#include "core/instance_state.h"
 #include "core/interfaces.h"
 #include "core/runtime.h"
 
@@ -20,8 +21,9 @@ namespace detail {
 namespace {
 
 struct ReaderCore final : ReaderHandle {
-  explicit ReaderCore(std::shared_ptr<IRegistry> reg, OnBytesFunc cb)
-      : registry(std::move(reg)), on_bytes(std::move(cb)) {}
+  ReaderCore(std::shared_ptr<IRegistry> reg, std::shared_ptr<InstanceState> st,
+             OnBytesFunc cb)
+      : registry(std::move(reg)), state(std::move(st)), on_bytes(std::move(cb)) {}
 
   ~ReaderCore() override {
     Shutdown();
@@ -30,19 +32,49 @@ struct ReaderCore final : ReaderHandle {
     if (recv_thread_.joinable()) recv_thread_.detach();
   }
 
-  // 登记到全局等待点：Clear() 会阻塞至当前在途回调返回。
+  // 登记到实例的等待点：实例排空时按截止时间等待订阅回调返回。
+  // 订阅者不是 drainable——没有调用方在等回复，不能为它延长关停。
   void RegisterWaiter(const std::shared_ptr<ReaderCore>& self) {
+    if (!state) return;
     std::weak_ptr<ReaderCore> weak(self);
-    runtime::ShutdownManager::instance().RegisterCallbackWaiter(
+    state->RegisterCallbackWaiter(
         std::weak_ptr<void>(self),
-        [weak]() {
-          if (auto locked = weak.lock()) locked->WaitForCallbacks();
-        });
+        [weak](InstanceDeadline deadline) {
+          if (auto locked = weak.lock()) locked->WaitForCallbacksUntil(deadline);
+        },
+        /*drainable=*/false);
   }
 
-  void WaitForCallbacks() {
+  void WaitForCallbacksUntil(InstanceDeadline deadline) {
     std::unique_lock<std::mutex> lock(callback_mutex_);
-    callbacks_cv_.wait(lock, [this] { return in_flight_ == 0; });
+    callbacks_cv_.wait_until(lock, deadline,
+                             [this] { return in_flight_ == 0; });
+  }
+
+  // 请求停止：幂等，不 join、不等待回调，可从任意线程（含回调线程）调用。
+  void RequestStop() {
+    if (stop_requested_.exchange(true)) return;
+    running_.store(false, std::memory_order_release);
+    if (subscriber) subscriber->Close();  // 唤醒阻塞 Receive
+  }
+
+  // 幂等清理：退订、注销、释放发现资源。收线程退出后与外部 Shutdown 都会走到。
+  void Finish() {
+    {
+      std::lock_guard<std::mutex> lock(finish_mutex_);
+      if (finished_) return;
+      finished_ = true;
+    }
+    if (watch_id_ != 0) {
+      registry->Unwatch(watch_id_);
+      watch_id_ = 0;
+    }
+    if (record_id_ != 0) {
+      registry->Unregister(record_id_);
+      record_id_ = 0;
+    }
+    // 释放发现资源：最后一个端点放手后 Registry 才能停、端口才能被别的进程接任。
+    registry.reset();
   }
 
   void UpdatePublishers(const std::vector<EndpointRecord>& snapshot) {
@@ -58,7 +90,7 @@ struct ReaderCore final : ReaderHandle {
   }
 
   void RecvLoop() {
-    while (running_.load(std::memory_order_acquire)) {
+    while (running_.load(std::memory_order_acquire) && AcceptingWork()) {
       // 绝对截止时间由本轮阻塞开始时确定；适配器内部每次轮询都重算剩余。
       const Deadline deadline =
           std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
@@ -98,6 +130,8 @@ struct ReaderCore final : ReaderHandle {
           std::lock_guard<std::mutex> lock(callback_mutex_);
           ++in_flight_;
         }
+        // 标记「当前线程在该实例的回调里」：回调内触发关停时不能等待自己。
+        InstanceState::CallbackScope callback_scope(state.get());
         try {
           CallbackResult result = on_bytes(ctx, bytes);
           if (result == CallbackResult::kDropped) {
@@ -129,31 +163,32 @@ struct ReaderCore final : ReaderHandle {
       queue_.push_back(std::move(bytes));
     }
     FY_INFO("reader[%s]: recv loop exit", config.channel_name.c_str());
+    // 收线程自己收尾，实例关停路径因此不必等它（join 会连带等待卡住的回调）。
+    Finish();
+    // 最后一句：此后不再访问成员。若外部引用已全部释放，core 在此析构，
+    // 析构里的 detach 针对的就是本线程，安全。
+    self_keepalive_.reset();
   }
 
-  // 固定顺序：停止接收 → 唤醒阻塞 I/O → join 收线程（回调线程内触发时跳过
-  // self-join）→ 退订/注销 → 等待在途回调 → 释放自保活引用。
+  // 完整关停：停止接收 → 唤醒 → join（回调线程内跳过 self-join）→ 清理 →
+  // 等待在途回调 → 释放自保活。用户显式 Shutdown 与析构走这条路径。
   void Shutdown() {
-    if (shutdown_done_.exchange(true)) return;
-    running_.store(false, std::memory_order_release);
-    if (subscriber) subscriber->Close();  // 幂等，跨线程唤醒 Receive
-    // 若在收线程内触发（回调里释放最后一个 Reader 引用），join/wait 自身
-    // 会死锁；running_=false 已保证循环在本次回调结束后退出。
+    RequestStop();
     const bool on_recv = recv_thread_.joinable() &&
                          recv_thread_.get_id() == std::this_thread::get_id();
     if (!on_recv && recv_thread_.joinable()) recv_thread_.join();
-    if (watch_id_ != 0) {
-      registry->Unwatch(watch_id_);
-      watch_id_ = 0;
-    }
-    if (record_id_ != 0) {
-      registry->Unregister(record_id_);
-      record_id_ = 0;
-    }
+    Finish();
     if (!on_recv) WaitForCallbacks();
-    // 与 ServiceCore 同理：join/wait 完成后才释放自保活引用，避免 core 在
-    // 另一线程 join 期间被析构并在析构里 detach（未定义行为）。
     self_keepalive_.reset();
+  }
+
+  bool AcceptingWork() const {
+    return !state || state->AcceptingWork();
+  }
+
+  void WaitForCallbacks() {
+    std::unique_lock<std::mutex> lock(callback_mutex_);
+    callbacks_cv_.wait(lock, [this] { return in_flight_ == 0; });
   }
 
   static double NowSec() {
@@ -163,18 +198,22 @@ struct ReaderCore final : ReaderHandle {
 
   ReaderConfig config;
   std::shared_ptr<IRegistry> registry;
+  // 所属实例：关停阶段门控与回调等待点都用它。
+  std::shared_ptr<InstanceState> state;
   // 数据面后端标识：注册打标与 Watch/Has 过滤都用它（见 G2 契约）。
   std::string backend_;
   OnBytesFunc on_bytes;
 
   std::unique_ptr<Subscriber> subscriber;
-  // 运行期自保活，由 Shutdown 在 join/等待完成后释放。
+  // 运行期自保活，由收线程退出或 Shutdown 在 join/等待完成后释放。
   std::shared_ptr<ReaderCore> self_keepalive_;
   int watch_id_ = 0;
   EndpointRecordId record_id_ = 0;
 
-  std::atomic<bool> shutdown_done_{false};
+  std::atomic<bool> stop_requested_{false};
   std::atomic<bool> running_{false};
+  std::mutex finish_mutex_;
+  bool finished_ = false;  // 受 finish_mutex_ 保护
   std::thread recv_thread_;
   std::uint64_t sequence_ = 1;  // 只由收线程访问
 
@@ -214,8 +253,14 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
   auto injection = ResolveInjection(ctx);
   auto endpoints = injection->endpoints;
   auto registry = injection->registry;
+  auto state = injection->state;
 
-  auto core = std::make_shared<ReaderCore>(registry, std::move(on_bytes));
+  if (!state->AcceptingWork()) {
+    return {nullptr, ErrorCode::kNotReady,
+            where + "instance is stopping (shutdown already began)"};
+  }
+
+  auto core = std::make_shared<ReaderCore>(registry, state, std::move(on_bytes));
   ReaderCreationGuard rollback{core};
   core->config = config;
   // 生效深度与 recv 循环用的值保持一致：0 视作 1（Node::CreateReader 会先拒 0，
@@ -238,8 +283,11 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
   record.backend = core->backend_;
   core->record_id_ = registry->Register(record);
   if (core->record_id_ == 0) {
-    return {nullptr, ErrorCode::kTransport,
-            where + "registry register failed"};
+    std::string reason;
+    const ErrorCode code = MapRegisterFailure(*registry, &reason);
+    return {nullptr, code,
+            where + "registry register failed" +
+                (reason.empty() ? "" : ": " + reason)};
   }
 
   // Watch 先回传当前一致快照，再派发后续增删；地址集合交给适配器去重建连。
@@ -248,7 +296,7 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
       [weak = std::weak_ptr<ReaderCore>(core)](
           const std::vector<EndpointRecord>& snapshot) {
         auto self = weak.lock();
-        if (!self || self->shutdown_done_.load(std::memory_order_acquire)) return;
+        if (!self || self->stop_requested_.load(std::memory_order_acquire)) return;
         self->UpdatePublishers(snapshot);
       });
   if (core->watch_id_ == 0) {
@@ -266,6 +314,17 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
   core->self_keepalive_ = core;
   rollback.committed = true;
   core->RegisterWaiter(core);
+  // 实例关停：先停止接收（不 join），清理由收线程退出时完成。排空阶段不等
+  // 订阅回调——它没有等待方，为它延长关停只会拖慢别人的退场。
+  state->RegisterEndpoint(
+      std::weak_ptr<void>(core),
+      InstanceState::EndpointHooks{
+          [weak]() {
+            if (auto self = weak.lock()) self->RequestStop();
+          },
+          [weak]() {
+            if (auto self = weak.lock()) self->RequestStop();
+          }});
   FY_INFO("reader[%s] ok", config.channel_name.c_str());
   return {core, ErrorCode::kOk, ""};
 }

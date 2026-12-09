@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "firefly/common/types.h"
+
 namespace firefly {
 namespace detail {
 
@@ -150,7 +152,8 @@ struct RegistryStats {
 class IRegistry {
  public:
   virtual ~IRegistry() = default;
-  // 成功返回非零 id；失败返回 0。注册不替换已有记录。
+  // 成功返回非零 id；失败返回 0。注册不替换已有记录。失败原因用
+  // StartFailure() 区分：域冲突是 kInvalidConfig，其余折叠为普通失败。
   virtual EndpointRecordId Register(const EndpointRecord& record) = 0;
   // 按 id 精确注销；Clear 后的迟到调用返回 true 且不做任何事。
   virtual bool Unregister(EndpointRecordId id) = 0;
@@ -173,7 +176,26 @@ class IRegistry {
   // 诊断计数快照。默认实现返回全零：观测不到的实现如实返回 0，不得伪造。
   // 计数只增不减，`Clear()`/`Stop()` 之后归零（见 RegistryStats 注释）。
   virtual RegistryStats Stats() { return RegistryStats{}; }
+  // 注册中心「起不来」的原因，只在 Register 返回 0 之后有意义。
+  // 域冲突（同一地址已被另一个域的主实例占用，或命名域遇到不理解域声明的
+  // 主实例）返回 kInvalidConfig，并把「该地址属于哪个域」写进 detail；其余
+  // 失败保持 kOk，由 Register 的返回值本身表达。
+  // 允许按实例记忆而不是逐次传入，是因为域冲突是实例级属性：一旦判定，本
+  // 实例此后每次注册都以同一原因失败，不存在"这一次失败那一次成功"。
+  virtual ErrorCode StartFailure(std::string* detail = nullptr) const {
+    (void)detail;
+    return ErrorCode::kOk;
+  }
 };
+
+// 注册失败 → 公开错误码。域冲突必须原样上报（kInvalidConfig + 对方域名），
+// 否则调用方拿到的只是"注册没成功"，会当成传输抖动重试，等于静默混域；
+// 其余失败仍折叠为 kTransport（映射表见 docs/architecture/contracts.md）。
+inline ErrorCode MapRegisterFailure(const IRegistry& registry,
+                                    std::string* detail) {
+  const ErrorCode code = registry.StartFailure(detail);
+  return code == ErrorCode::kOk ? ErrorCode::kTransport : code;
+}
 
 }  // namespace detail
 }  // namespace firefly

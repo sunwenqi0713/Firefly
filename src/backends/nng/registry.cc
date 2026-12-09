@@ -24,8 +24,9 @@
 #include <nng/protocol/reqrep0/rep.h>
 #include <nng/protocol/reqrep0/req.h>
 
-#include "firefly/common/log.h"
+#include "core/domain.h"
 #include "core/runtime.h"
+#include "firefly/common/log.h"
 
 namespace firefly {
 namespace discovery {
@@ -44,8 +45,6 @@ const char* KindToString(Kind k) {
 
 namespace {
 
-constexpr char kDefaultRepUrl[] = "tcp://127.0.0.1:37221";
-constexpr char kDefaultPubUrl[] = "tcp://127.0.0.1:37222";
 constexpr char kDefaultBackend[] = "nng";
 constexpr int kPollTimeoutMs = 200;
 constexpr int kReqTimeoutMs = 500;
@@ -80,10 +79,9 @@ struct PipeEvent {
   bool removed = false;
 };
 
-// 发现地址在 Start 时读取；Configure 必须在首次 Start 前调用。
-std::mutex g_config_mutex;
-std::string g_rep_url = kDefaultRepUrl;
-std::string g_pub_url = kDefaultPubUrl;
+// 域声明行：从实例在每条请求前加一行 `DOMAIN\t<name>\n`，主实例据它拒收
+// 别的域的请求。默认域不发该行，因此旧版线协议与旧版进程完全不受影响。
+constexpr char kDomainLinePrefix[] = "DOMAIN\t";
 
 struct WatchEntry {
   int id;
@@ -209,7 +207,12 @@ struct Registry::Impl {
   // 两个线程各有开关：竞选成功时只停从实例，不能把主实例的 REP 线程一起关掉。
   std::atomic<bool> running_{false};
   std::atomic<bool> sub_running_{false};
-  std::mutex start_mutex_;
+  // mutable：StartFailure 是 const 方法（IRegistry 契约），但要读这组字段。
+  mutable std::mutex start_mutex_;
+  // 启动失败的可区分原因（受 start_mutex_ 保护）：域冲突时置 kInvalidConfig，
+  // start_detail_ 记「该地址属于哪个域」。Start 成功与每次重试前都清空。
+  ErrorCode start_error_ = ErrorCode::kOk;
+  std::string start_detail_;
 
   nng_socket rep_sock_{0};
   nng_socket pub_sock_{0};
@@ -255,6 +258,8 @@ struct Registry::Impl {
 
   std::string rep_url;
   std::string pub_url;
+  // 通信域名（空串 = 默认域）。构造时确定，之后只读。
+  std::string domain;
 
   std::mutex req_mutex_;
 
@@ -464,13 +469,38 @@ std::string FormatRecords(const std::vector<EndpointRecord>& records) {
   return out.str();
 }
 
+// 拆掉请求开头的域声明行（`DOMAIN\t<name>\n`），返回剩余命令文本。
+// 没有声明行时原样返回、*domain 置空：默认域的请求就是这种形态。
+std::string SplitDomainLine(const std::string& req, std::string* domain) {
+  domain->clear();
+  const std::size_t prefix = sizeof(kDomainLinePrefix) - 1;
+  if (req.compare(0, prefix, kDomainLinePrefix) != 0) return req;
+  const std::size_t nl = req.find('\n', prefix);
+  if (nl == std::string::npos) {
+    domain->assign(req, prefix, std::string::npos);
+    return std::string();
+  }
+  domain->assign(req, prefix, nl - prefix);
+  return req.substr(nl + 1);
+}
+
 // 主实例：执行一条命令并返回响应文本。响应在原协议末尾追加 id，旧版客户端
 // 只读取第一行的 "OK"，忽略新增字段。
 // `owner_pipe` 是这条请求到达的 REP 连接（0 = 本进程直接调用）：只用来给
 // REG 建连接归属，不进入线协议。
+// `from_remote` 为 true 时校验请求声明的域：不一致、或命名域收到无声明请求，
+// 一律拒收。拒收理由是端口碰撞——两个域被映射到同一端口时必须显式失败，
+// 不能让它们静默合并成一张表。
 std::string Execute(Registry::Impl& impl, const std::string& req,
-                    std::uint32_t owner_pipe = 0) {
-  std::istringstream in(req);
+                    std::uint32_t owner_pipe = 0, bool from_remote = false) {
+  std::string domain_decl;
+  const std::string body = SplitDomainLine(req, &domain_decl);
+  if (from_remote) {
+    if (domain_decl != impl.domain) {
+      return "ERR domain " + impl.domain + "\n";
+    }
+  }
+  std::istringstream in(body);
   std::string cmd, kind, name, url, id_text, backend;
   std::getline(in, cmd, '\t');
 
@@ -658,7 +688,8 @@ void RunRepThread(Registry::Impl& impl) {
     // 先处理先到的断连，再执行本次请求：新连接的重放若是带原 id 的 REG，
     // 会在旧记录被回收之后按同 id 重建，订阅者不会丢键。
     ProcessPipeEvents(impl);
-    const std::string resp = Execute(impl, req, pipe);
+    // 这条请求来自 REP 连接：按它声明的域校验归属。
+    const std::string resp = Execute(impl, req, pipe, /*from_remote=*/true);
     SendRaw(impl.rep_sock_, resp);
   }
   FY_INFO("registry: rep loop exit");
@@ -774,8 +805,21 @@ RemoteStatus ExchangeRemote(Registry::Impl& impl, const std::string& line,
   if (timeout_ms < 0) return RemoteStatus::kTimeout;
   nng_setopt_ms(impl.req_sock_, NNG_OPT_SENDTIMEO, timeout_ms);
 
-  int r =
-      nng_send(impl.req_sock_, const_cast<char*>(line.data()), line.size(), 0);
+  // 命名域的每条请求都带域声明行；默认域不带，从而与旧版主实例逐字节互通。
+  std::string payload;
+  if (!impl.domain.empty()) {
+    payload.reserve(sizeof(kDomainLinePrefix) - 1 + impl.domain.size() + 1 +
+                    line.size());
+    payload.append(kDomainLinePrefix);
+    payload.append(impl.domain);
+    payload.push_back('\n');
+    payload.append(line);
+  } else {
+    payload = line;
+  }
+
+  int r = nng_send(impl.req_sock_, const_cast<char*>(payload.data()),
+                   payload.size(), 0);
   if (r != 0) {
     if (r != NNG_ETIMEDOUT) FY_WARN("nng_send: %s", nng_strerror(r));
     return r == NNG_ETIMEDOUT ? RemoteStatus::kTimeout
@@ -1176,28 +1220,80 @@ void Registry::StopFollowerLocked() {
 
 // ---------------- 公有接口 ----------------
 
-Registry::Registry() : impl_(new Impl) {}
+Registry::Registry(std::string domain, std::string rep_url, std::string pub_url)
+    : impl_(new Impl) {
+  impl_->domain = std::move(domain);
+  impl_->rep_url =
+      rep_url.empty() ? std::string(detail::kDefaultDiscoveryRepUrl) : std::move(rep_url);
+  impl_->pub_url =
+      pub_url.empty() ? std::string(detail::kDefaultDiscoveryPubUrl) : std::move(pub_url);
+}
 Registry::~Registry() { Stop(); }
 
-Registry& Registry::instance() {
-  static Registry registry;
-  return registry;
+const std::string& Registry::domain() const { return impl_->domain; }
+const std::string& Registry::rep_url() const { return impl_->rep_url; }
+const std::string& Registry::pub_url() const { return impl_->pub_url; }
+
+namespace {
+
+// 主实例以 "ERR domain <name>\n" 报告端口归属；取不到名字时返回空串。
+std::string ParseDomainFromError(const std::string& resp) {
+  const std::string prefix = "ERR domain ";
+  if (resp.rfind(prefix, 0) != 0) return std::string();
+  auto end = resp.find('\n', prefix.size());
+  if (end == std::string::npos) end = resp.size();
+  return resp.substr(prefix.size(), end - prefix.size());
 }
 
-void Registry::Configure(const std::string& rep_url, const std::string& pub_url) {
-  std::lock_guard<std::mutex> lock(g_config_mutex);
-  if (!rep_url.empty()) g_rep_url = rep_url;
-  if (!pub_url.empty()) g_pub_url = pub_url;
+}  // namespace
+
+// 从实例启动后先做一次域校验：主实例拒绝别的域（端口碰撞）或拒收无声明请求
+// （命名域遇到旧版从实例）时，启动就失败，而不是等到第一次注册才发现。
+// 返回 true 表示可以继续；探活本身超时不算失败——那可能是主实例暂时不在。
+bool Registry::ProbeDomainLocked() {
+  std::ostringstream line;
+  line << "QLIST\t" << KindToString(Kind::kWriter) << "\t"
+       << kProbeName << "\t";
+  std::string resp;
+  if (ExchangeRemote(*impl_, line.str(), Deadline::max(), &resp) !=
+      RemoteStatus::kOk) {
+    return true;
+  }
+  if (resp.rfind("ERR domain", 0) == 0) {
+    // 主实例把端口归属写进了错误行：把这个域名带回去，调用方才能说清
+    // "撞的是谁"，否则只有"注册失败"一句无从判断。
+    const std::string owner = ParseDomainFromError(resp);
+    impl_->start_error_ = ErrorCode::kInvalidConfig;
+    impl_->start_detail_ =
+        "address " + impl_->rep_url + " belongs to domain '" + owner +
+        "'; domain '" + impl_->domain +
+        "' cannot share it (one address pair per domain)";
+    FY_ERROR("registry: domain mismatch on %s: this instance is domain '%s', "
+             "the primary there belongs to domain '%s'",
+             impl_->rep_url.c_str(), impl_->domain.c_str(), owner.c_str());
+    return false;
+  }
+  // 命名域要求对端理解域声明：旧版主实例会把 DOMAIN 行当成未知命令。
+  if (!impl_->domain.empty() && resp.rfind("ERR ", 0) == 0) {
+    impl_->start_error_ = ErrorCode::kInvalidConfig;
+    impl_->start_detail_ = "primary on " + impl_->rep_url +
+                           " does not understand domain declarations; domain '" +
+                           impl_->domain + "' requires one that does";
+    FY_ERROR("registry: primary on %s does not understand domain declarations; "
+             "domain '%s' requires a primary that supports them",
+             impl_->rep_url.c_str(), impl_->domain.c_str());
+    return false;
+  }
+  return true;
 }
 
 bool Registry::Start() {
   std::lock_guard<std::mutex> lock(impl_->start_mutex_);
   if (impl_->running_.load()) return true;
-  {
-    std::lock_guard<std::mutex> cfg(g_config_mutex);
-    impl_->rep_url = g_rep_url;
-    impl_->pub_url = g_pub_url;
-  }
+  // 每次启动尝试都重新判定：上一次的域冲突不能粘在实例上（对端可能已经
+  // 换成同域的主实例，届时本次注册应当成功）。
+  impl_->start_error_ = ErrorCode::kOk;
+  impl_->start_detail_.clear();
 
   switch (StartAsPrimaryLocked()) {
     case RoleResult::kPrimary:
@@ -1208,6 +1304,12 @@ bool Registry::Start() {
       break;
   }
   return StartAsFollowerLocked();
+}
+
+ErrorCode Registry::StartFailure(std::string* detail) const {
+  std::lock_guard<std::mutex> lock(impl_->start_mutex_);
+  if (detail != nullptr) *detail = impl_->start_detail_;
+  return impl_->start_error_;
 }
 
 // 绑定端点并切到主实例角色：先抢占监听，成功后才算当选，避免“先置角色、
@@ -1297,6 +1399,14 @@ bool Registry::StartAsFollowerLocked() {
     return false;
   }
 
+  // 起线程之前先校验域：此时只有当前线程在用 req_sock_，失败可以直接关端点
+  // 返回，不必处理线程回收。
+  if (!ProbeDomainLocked()) {
+    CloseSocket(impl_->req_sock_);
+    CloseSocket(impl_->sub_sock_);
+    return false;
+  }
+
   impl_->primary = false;
   // 与主实例分支同理：先置 running_ 再起线程。
   impl_->sub_running_.store(true);
@@ -1314,7 +1424,8 @@ bool Registry::StartAsFollowerLocked() {
     if (impl_->campaign_thread_.joinable()) impl_->campaign_thread_.join();
     return false;
   }
-  FY_INFO("registry: acting as follower");
+  FY_INFO("registry: acting as follower%s%s",
+          impl_->domain.empty() ? "" : " in domain ", impl_->domain.c_str());
   return true;
 }
 

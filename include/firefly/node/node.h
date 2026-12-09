@@ -30,6 +30,7 @@ class Node;
 namespace detail {
 /// @brief 测试注入点定义所在位置；业务代码不应直接使用。
 struct InjectionContext;
+class InstanceState;
 }
 
 /**
@@ -370,9 +371,14 @@ class Node {
   Node(const std::string& node_name, const std::string& name_space = "",
        const std::shared_ptr<detail::InjectionContext>& ctx = nullptr);
 
+  // 实例就绪判定：本实例仍在运行且进程未关停。区别于全局 OK()——关停实例 A
+  // 不会让实例 B 的 Node 拒绝创建端点（ADR-0010 第 9 条）。
+  bool Ready() const;
+
   std::string node_name_;
   std::string name_space_;
   std::shared_ptr<detail::InjectionContext> ctx_;
+  std::shared_ptr<detail::InstanceState> state_;
 
   std::mutex readers_mutex_;
   std::map<std::string, std::shared_ptr<ReaderBase>> readers_;
@@ -464,10 +470,10 @@ Result<std::shared_ptr<Writer<MessageT>>> Node::CreateWriter(
                  node_name_ + "']: a Writer already exists on this channel"};
   }
   Reservation reservation(this, key);
-  if (!OK()) {
+  if (!Ready()) {
     return R{nullptr, ErrorCode::kNotReady,
-             "CreateWriter: firefly::Init() has not been called (or Clear() "
-             "already ran)"};
+             "CreateWriter: instance is stopping or firefly::Init() has not "
+             "been called (or Clear() already ran)"};
   }
   if (ErrorCode ec = detail::ValidateChannelName(config.channel_name);
       ec != ErrorCode::kOk) {
@@ -507,10 +513,10 @@ template <typename MessageT>
 Result<std::shared_ptr<Reader<MessageT>>> Node::CreateReader(
     const ReaderConfig& config, const CallbackFunc<MessageT>& reader_func) {
   using R = Result<std::shared_ptr<Reader<MessageT>>>;
-  if (!OK()) {
+  if (!Ready()) {
     return R{nullptr, ErrorCode::kNotReady,
-             "CreateReader: firefly::Init() has not been called (or Clear() "
-             "already ran)"};
+             "CreateReader: instance is stopping or firefly::Init() has not "
+             "been called (or Clear() already ran)"};
   }
   if (ErrorCode ec = detail::ValidateChannelName(config.channel_name);
       ec != ErrorCode::kOk) {
@@ -566,10 +572,10 @@ Result<std::shared_ptr<Service<Request, Response>>> Node::CreateService(
                  node_name_ + "']: a Service already exists with this name"};
   }
   Reservation reservation(this, key);
-  if (!OK()) {
+  if (!Ready()) {
     return R{nullptr, ErrorCode::kNotReady,
-             "CreateService: firefly::Init() has not been called (or Clear() "
-             "already ran)"};
+             "CreateService: instance is stopping or firefly::Init() has not "
+             "been called (or Clear() already ran)"};
   }
   if (ErrorCode ec = detail::ValidateServiceName(service_name);
       ec != ErrorCode::kOk) {
@@ -601,10 +607,10 @@ Result<std::shared_ptr<Client<Request, Response>>> Node::CreateClient(
                  node_name_ + "']: a Client already exists for this service"};
   }
   Reservation reservation(this, key);
-  if (!OK()) {
+  if (!Ready()) {
     return R{nullptr, ErrorCode::kNotReady,
-             "CreateClient: firefly::Init() has not been called (or Clear() "
-             "already ran)"};
+             "CreateClient: instance is stopping or firefly::Init() has not "
+             "been called (or Clear() already ran)"};
   }
   if (ErrorCode ec = detail::ValidateServiceName(service_name);
       ec != ErrorCode::kOk) {

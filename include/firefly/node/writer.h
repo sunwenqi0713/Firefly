@@ -127,6 +127,11 @@ class Writer : public WriterBase {
     if (!init_ || !impl_) {
       return WriteStatus::kTransportError;
     }
+    // 先判关停：实例关停后注册记录已撤销，若无订阅者的检查放在前面，
+    // 关停后的写入会被报成 kNoSubscriber，掩盖"端点已不可用"这一事实。
+    if (detail::WriterIsClosed(impl_.get())) {
+      return WriteStatus::kTransportError;
+    }
     if (!detail::WriterHasReader(impl_.get())) {
       return WriteStatus::kNoSubscriber;
     }

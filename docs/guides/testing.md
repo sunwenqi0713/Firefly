@@ -6,11 +6,11 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型与诊断计数）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义/发现预算）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`message_size_test`（双后端尺寸上限）、`receive_limit_test`（NNG 传输层接收硬上限）、`fake_transport_test`（角色状态映射与接收侧尺寸守卫）、`creation_failure_test`、`endpoint_lifecycle_test` |
+| `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型与诊断计数）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义/发现预算）、`domain_isolation_test`（同名域地址约束、记录隔离、端点级数据面隔离）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`message_size_test`（双后端尺寸上限）、`receive_limit_test`（NNG 传输层接收硬上限）、`fake_transport_test`（角色状态映射与接收侧尺寸守卫）、`creation_failure_test`、`endpoint_lifecycle_test` |
 | `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`port_allocation_test`（操作系统分配端口）、`signal_shutdown_test`（POSIX 信号，仅 POSIX 构建）、`interop_helper.cpp` + `run_interop_pair.py` |
 | `tests/downstream/` | 安装/集成门禁的消费者工程（不是 CTest 用例），由 `scripts/check_install.sh` 驱动 |
 | `tests/support/` | `test_messages.proto` 等共享消息定义 |
-| `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`callback_contract`、`stats`、`shutdown`、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`review_regression` |
+| `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`callback_contract`、`stats`、`shutdown`、`runtime_shutdown`（实例级关停与有界排空）、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`review_regression` |
 
 约定：**文件名不用批次号、阶段号**；新增测试按语义命名（`<主题>_test.cpp`）。
 
@@ -38,9 +38,9 @@ ctest --test-dir build -R '^cross_'
 | --- | --- | --- |
 | `core-tests` | 两种开关 | 不直接依赖 NNG；OFF 时默认注入为内存后端 |
 | `nng-tests` | 仅 ON | `discovery_test`、`port_allocation_test`、`interop_helper`、共享契约的 NNG 实例 |
-| `posix-signals` | 仅 POSIX | `signal_shutdown_test`：子进程 SIGINT/SIGTERM、重复信号、`Clear()` 后重新 `Init()` |
+| `posix-signals` | 仅 POSIX | `signal_shutdown_test`：子进程 SIGINT/SIGTERM、重复信号、`Clear()` 后重新 `Init()`、信号级联到显式实例、排空预算兜底 |
 | `shared-backend-contract` | 内存实例始终；NNG 实例仅 ON | `backend_contract_memory` / `backend_contract_nng` 两份实例 |
-| `cross-process` | 仅 ON | 7 个两进程用例 |
+| `cross-process` | 仅 ON | 9 个两进程用例（含 `cross_domain_pair` / `cross_domain_clash`） |
 
 `registry_contract_test` 两种开关都构建，NNG 相关部分用 `FIREFLY_WITH_NNG` 条件编译。
 
@@ -55,7 +55,7 @@ ctest --test-dir build -R '^cross_'
 | 用例 | 触发条件 | 断言 |
 | --- | --- | --- |
 | `port_allocation_test` | 仅 NNG 后端 | 并行创建 4 Writer + 3 Service 后，发现层地址都是 `tcp://127.0.0.1:PORT`；Reader/Client 真实拨号成功；释放端点后同一地址可重新监听；`Bind` 失败时 `error` 非空，回读解析拒绝 0 端口与不可解析串 |
-| `signal_shutdown_test` | 仅 POSIX | 子进程进入等待后收 SIGINT/SIGTERM，`WaitForShutdownFor()` 在有限时间内返回 true；重复信号不终止进程；`Clear()` 后重新 `Init()` 能再次等待关停 |
+| `signal_shutdown_test` | 仅 POSIX | 子进程进入等待后收 SIGINT/SIGTERM，`WaitForShutdownFor()` 在有限时间内返回 true；重复信号不终止进程；`Clear()` 后重新 `Init()` 能再次等待关停；信号级联到同进程内的显式实例（它必须到 `kStopped`、端点拒绝写入、实例拒绝新建）；handler 卡住时等待在排空预算附近返回，不陪它耗到底 |
 
 两者都带 `RESOURCE_LOCK firefly_registry_port`：`port_allocation_test` 会启动发现主实例，
 `signal_shutdown_test` 会 `fork` 子进程，避免与其它发现端口用例互相干扰。
@@ -80,8 +80,14 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 | `cross_registry_failover_race` | 两个从实例同时竞选，只允许一个当选 | 37517 / 37518 |
 | `cross_registry_failover_resync` | 新主实例是另一个进程（空表），从实例重同步 | 37519 / 37520 |
 | `cross_registry_reclaim` | 登记方被强杀，主实例按连接归属回收记录 | 37521 / 37522 |
+| `cross_domain_pair` | 两个命名域跨进程同通道名，互不发现 | 37523 / 37524（A 域）、37525 / 37526（B 域） |
+| `cross_domain_clash` | 两个域被指到同一对端口：后到者 `kInvalidConfig`，先到者不受影响 | 37527 / 37528（两侧共用） |
 
 后四条不是两进程对，由 `tests/integration/run_failover.py`（`followers` 参数控制从实例个数）、`run_resync.py` 与 `run_reclaim.py` 编排：起主实例 → 起从实例/客户端 → `kill()` 目标进程（`TerminateProcess`/`SIGKILL`，不跑任何清理）→ 等从实例察觉失联，或等主实例回收记录。失败时打印每个子进程的完整输出与各阶段耗时。
+
+`cross_domain_pair` 走同一对进程脚本，但两侧各用一个**命名域**与自己的发现地址：A 侧在自己的域里先建订阅者再发布（`Write` 只有在有订阅者时才会真正发出，否则 `kNoSubscriber`），B 侧在另一个域里订阅同名通道，4.5 秒内一帧都不该收到。两侧域同名同端口时会立刻失败并打印 `CROSS_DOMAIN_LEAK`——这条负向对照可以随时手工构造（把 A/B 的域名与地址设成同一组），用来确认断言不是空转。
+
+`cross_domain_clash` 是同一件事的另一半：两侧域名不同、发现地址相同。owner 先起并占住端口（`DOMAIN_OWNER_READY`），intruder 随后用另一个域名连同一对端口，第一个端点创建就必须以 `kInvalidConfig` 失败，且报错里带出 `belongs to domain '<owner>'`（只报"注册失败"运维无从判断撞的是谁）。owner 在 intruder 失败并退出之后复核两件事：自己的记录还在（`HasReader()` 仍为真）、主实例身份没让出去（能在新通道上完成注册）。把 intruder 的地址改成另一对端口，它就会打印 `DOMAIN_CLASH_UNEXPECTED_OK` 并以 172 退出——这条负向对照说明断言不是恒真。
 
 `cross_registry_reclaim` 起两个不注销的客户端各登记一条 Writer 与一条 Service，杀掉其中一个，要求主实例回收该连接的记录、保留另一个客户端的记录，并让该键的 Watch 快照变空。三个反例分别报 `RECLAIM_COLLATERAL`（误删活进程记录）、`RECLAIM_WATCH_STALE`（快照没更新）与 `RECLAIM_FAIL`（记录残留）。
 

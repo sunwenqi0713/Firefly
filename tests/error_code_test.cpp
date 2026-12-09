@@ -18,11 +18,14 @@ static int Check(bool cond, int line) {
 }
 
 int main() {
-  // kNotReady：Init 之前调用 Create 必须失败且带诊断信息
+  // kNotReady：Init 之前创建节点就必须失败且带诊断信息。端点工厂与节点
+  // 是同一个门控：进程未初始化时一律 kNotReady（不必先拿到节点才能验证）。
   {
-    auto node = firefly::CreateNode("pre_init_node").value;
-    auto r = node->CreateWriter<Chatter>("ch_not_ready");
-    if (int e = Check(!r && r.code == ErrorCode::kNotReady && !r.message.empty(), 10)) return e;
+    auto node = firefly::CreateNode("pre_init_node");
+    if (int e = Check(!node && node.code == ErrorCode::kNotReady &&
+                          !node.message.empty(), 10)) {
+      return e;
+    }
   }
 
   firefly::Init("error_code_test");

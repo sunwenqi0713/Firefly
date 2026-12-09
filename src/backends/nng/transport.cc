@@ -12,6 +12,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <nng/nng.h>
@@ -235,11 +236,16 @@ class NngReplyToken final : public ReplyToken {
   std::uint64_t sequence_;
 };
 
+// 轮询切片：NNG 没有可用的完成通知，所有"等到某个时刻"都用它把等待切成
+// 短段，段间检查 closed。对端因此最多需要一个切片才能取走一帧——应答端关停
+// 时给最后一帧的刷出窗口以它为单位（见 NngResponder::FlushRecentReply）。
+constexpr int kPollSliceMs = 20;
+
 void WaitSlice(std::condition_variable& cv, std::unique_lock<std::mutex>& lock,
                Deadline deadline, const std::atomic<bool>& closed) {
   const int left = RemainingMs(deadline);
   if (left <= 0) return;
-  cv.wait_for(lock, std::chrono::milliseconds(std::min(left, 20)),
+  cv.wait_for(lock, std::chrono::milliseconds(std::min(left, kPollSliceMs)),
               [&closed] { return closed.load(std::memory_order_acquire); });
 }
 
@@ -433,7 +439,13 @@ class NngResponder final : public RpcResponder {
                      frame.size(), NNG_FLAG_NONBLOCK);
       }
       TransferStatus status = MapNngStatus(r);
-      if (status == TransferStatus::kOk) return status;
+      if (status == TransferStatus::kOk) {
+        // 记下最后一帧的发出时刻：Close() 据此决定是否留刷出窗口。
+        last_reply_ticks_.store(
+            std::chrono::steady_clock::now().time_since_epoch().count(),
+            std::memory_order_release);
+        return status;
+      }
       if (status != TransferStatus::kWouldBlock) return status;
       std::unique_lock<std::mutex> wait_lock(wait_mutex_);
       WaitSlice(cv_, wait_lock, deadline, closed_);
@@ -441,6 +453,7 @@ class NngResponder final : public RpcResponder {
   }
 
   void Close() override {
+    FlushRecentReply();
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
     {
       std::lock_guard<std::mutex> lock(io_mutex_);
@@ -450,11 +463,37 @@ class NngResponder final : public RpcResponder {
   }
 
  private:
+  // 应答帧写出后立刻 nng_close：NNG 关闭 socket 会取消该 pipe 上挂起的读，
+  // 内核于是以 RST 而非 FIN 中止连接，**对端尚未取走的已收数据被一并丢弃**，
+  // 调用方拿到的是 kTransport 而不是业务结果。实测（tests/runtime_shutdown_test.cpp
+  // 的排空用例）关停紧跟最后一次应答时必定命中。
+  //
+  // 因此关停前给最后一帧留一个有限的刷出窗口：对端在自己的轮询切片内就会把
+  // 帧取进用户态，取走之后再收到 RST 也无损。窗口按「最近一次应答的时刻」算，
+  // 空闲已久的关停不付这份代价——服务常态关停通常是秒级空闲后发生。
+  //
+  // 4 个切片：一个切片是轮询粒度（Windows 上 wait_for 受计时器精度影响实际可达
+  // 2 倍），再留一倍给线程调度。
+  static constexpr auto kReplyFlushWindow =
+      std::chrono::milliseconds(4 * kPollSliceMs);
+
+  void FlushRecentReply() {
+    const std::int64_t ticks = last_reply_ticks_.load(std::memory_order_acquire);
+    if (ticks == 0) return;
+    const auto sent_at = std::chrono::steady_clock::time_point(
+        std::chrono::steady_clock::duration(ticks));
+    const auto flush_until = sent_at + kReplyFlushWindow;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < flush_until) std::this_thread::sleep_for(flush_until - now);
+  }
+
   std::unique_ptr<NngSocket> sock_;
   std::mutex io_mutex_;
   std::mutex wait_mutex_;
   std::condition_variable cv_;
   std::atomic<bool> closed_{false};
+  // 最后一次成功应答的 steady_clock 刻度；0 表示从未应答。
+  std::atomic<std::int64_t> last_reply_ticks_{0};
   std::uint64_t next_token_ = 1;  // 只由 Receive 所在 worker 访问
 };
 
