@@ -74,6 +74,16 @@ struct ReaderCore final : ReaderHandle {
                 static_cast<int>(status));
         continue;
       }
+      // 尺寸守卫在计数之前：超限帧不交给回调、不进缓存，也不计入 recv。
+      // NNG 后端在传输层就用 RECVMAXSZ 挡掉了超额帧（本进程看不到、不计数），
+      // 这一层保证的是后端无关的同一契约：内存后端、测试替身以及任何未来
+      // 后端送来的超额帧都在这里被拦下。
+      if (bytes.size() > kMaxPayloadBytes) {
+        oversize_count_.fetch_add(1, std::memory_order_relaxed);
+        FY_WARN("reader[%s]: frame %zu bytes > limit %zu, dropped",
+                config.channel_name.c_str(), bytes.size(), kMaxPayloadBytes);
+        continue;
+      }
       received_.store(true, std::memory_order_relaxed);
       last_recv_sec_.store(NowSec(), std::memory_order_relaxed);
       recv_count_.fetch_add(1, std::memory_order_relaxed);
@@ -112,7 +122,10 @@ struct ReaderCore final : ReaderHandle {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       std::uint32_t depth = history_depth_.load(std::memory_order_relaxed);
       if (depth == 0) depth = 1;
-      while (queue_.size() >= depth) queue_.pop_front();
+      while (queue_.size() >= depth) {
+        queue_.pop_front();
+        evicted_count_.fetch_add(1, std::memory_order_relaxed);
+      }
       queue_.push_back(std::move(bytes));
     }
     FY_INFO("reader[%s]: recv loop exit", config.channel_name.c_str());
@@ -177,6 +190,8 @@ struct ReaderCore final : ReaderHandle {
 
   std::atomic<std::uint64_t> recv_count_{0};
   std::atomic<std::uint64_t> dropped_count_{0};
+  std::atomic<std::uint64_t> oversize_count_{0};
+  std::atomic<std::uint64_t> evicted_count_{0};
 };
 
 // 创建期的失败回滚 guard：self_keepalive_ 属于"运行期"所有权，只在所有
@@ -203,7 +218,10 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
   auto core = std::make_shared<ReaderCore>(registry, std::move(on_bytes));
   ReaderCreationGuard rollback{core};
   core->config = config;
-  core->history_depth_.store(config.qos_profile.depth,
+  // 生效深度与 recv 循环用的值保持一致：0 视作 1（Node::CreateReader 会先拒 0，
+  // 直接构造端点的路径也不能让 history_capacity 报出一个不生效的 0）。
+  core->history_depth_.store(config.qos_profile.depth == 0 ? 1
+                                                            : config.qos_profile.depth,
                              std::memory_order_relaxed);
 
   core->subscriber = endpoints->CreateSubscriber();
@@ -304,7 +322,10 @@ void ReaderSetHistoryDepth(ReaderHandle* handle, std::uint32_t depth) {
   if (depth == 0) depth = 1;
   core->history_depth_.store(depth, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(core->queue_mutex_);
-  while (core->queue_.size() > depth) core->queue_.pop_front();
+  while (core->queue_.size() > depth) {
+    core->queue_.pop_front();
+    core->evicted_count_.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 std::uint32_t ReaderGetHistoryDepth(const ReaderHandle* handle) {
@@ -325,6 +346,10 @@ EndpointStats ReaderStats(const ReaderHandle* handle) {
   if (!core) return stats;
   stats.recv = core->recv_count_.load(std::memory_order_relaxed);
   stats.dropped = core->dropped_count_.load(std::memory_order_relaxed);
+  stats.oversize = core->oversize_count_.load(std::memory_order_relaxed);
+  stats.evicted = core->evicted_count_.load(std::memory_order_relaxed);
+  stats.history_capacity =
+      core->history_depth_.load(std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> lock(core->queue_mutex_);
     stats.queue_depth = static_cast<std::uint64_t>(core->queue_.size());

@@ -213,6 +213,16 @@ struct Registry::Impl {
 
   std::thread rep_thread_;
   std::thread sub_thread_;
+
+  // 诊断计数（见 RegistryStats）：只由对应的串行化域持有者递增，读取侧用
+  // relaxed 原子量，允许与记录表存在极短的观测偏差。
+  std::atomic<std::uint64_t> registered_{0};
+  std::atomic<std::uint64_t> unregistered_{0};
+  std::atomic<std::uint64_t> query_ok_{0};
+  std::atomic<std::uint64_t> query_failed_{0};
+  std::atomic<std::uint64_t> watch_dispatched_{0};
+  std::atomic<std::uint64_t> reconcile_ok_{0};
+  std::atomic<std::uint64_t> reconcile_failed_{0};
 };
 
 namespace {
@@ -265,6 +275,7 @@ void DispatchLocked(Registry::Impl& impl, Kind kind, const std::string& name) {
   for (const auto& w : watchers) {
     try {
       w.cb(ViewFor(snapshot, w.backend));
+      impl.watch_dispatched_.fetch_add(1, std::memory_order_relaxed);
     } catch (...) {
       FY_ERROR("registry: watch callback threw");
     }
@@ -285,6 +296,7 @@ EndpointRecordId ApplyLocked(Registry::Impl& impl, const EndpointRecord& in,
     impl.by_key_[key].insert(rec.id);
     impl.removed_revision_.erase(rec.id);
     impl.id_revision_[rec.id] = ++impl.revision_;
+    impl.registered_.fetch_add(1, std::memory_order_relaxed);
     return rec.id;
   }
   EndpointRecordId id = in.id;
@@ -309,6 +321,7 @@ EndpointRecordId ApplyLocked(Registry::Impl& impl, const EndpointRecord& in,
     kit->second.erase(id);
     if (kit->second.empty()) impl.by_key_.erase(kit);
   }
+  impl.unregistered_.fetch_add(1, std::memory_order_relaxed);
   return id;
 }
 
@@ -785,8 +798,10 @@ void ReconcileWatches(Registry::Impl& impl) {
     std::vector<EndpointRecord> remote;
     if (QueryRemote(impl, kind, name, backend, Deadline::max(), &remote) !=
         RemoteStatus::kOk) {
+      impl.reconcile_failed_.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
+    impl.reconcile_ok_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> dispatch(impl.dispatch_mutex_);
     if (MergeSnapshotLocked(impl, kind, name, backend, remote,
                             start_revision)) {
@@ -948,6 +963,14 @@ void Registry::Stop() {
       impl_->watches_.clear();
     }
   }
+  // 计数随实例生命周期：Clear()/Stop() 清空记录时一并归零。
+  impl_->registered_.store(0, std::memory_order_relaxed);
+  impl_->unregistered_.store(0, std::memory_order_relaxed);
+  impl_->query_ok_.store(0, std::memory_order_relaxed);
+  impl_->query_failed_.store(0, std::memory_order_relaxed);
+  impl_->watch_dispatched_.store(0, std::memory_order_relaxed);
+  impl_->reconcile_ok_.store(0, std::memory_order_relaxed);
+  impl_->reconcile_failed_.store(0, std::memory_order_relaxed);
   impl_->primary = false;
 }
 
@@ -1016,23 +1039,31 @@ bool Registry::Unregister(EndpointRecordId id) {
 
 QueryResult Registry::Query(RegistryKind kind, const std::string& name,
                             const std::string& backend, Deadline deadline) {
-  if (!Start()) return {QueryStatus::kUnavailable, {}};
+  if (!Start()) {
+    impl_->query_failed_.fetch_add(1, std::memory_order_relaxed);
+    return {QueryStatus::kUnavailable, {}};
+  }
   if (!impl_->primary) {
     std::vector<EndpointRecord> remote;
     switch (QueryRemote(*impl_, kind, name, backend, deadline, &remote)) {
       case RemoteStatus::kOk:
+        impl_->query_ok_.fetch_add(1, std::memory_order_relaxed);
         return {QueryStatus::kOk, std::move(remote)};
       case RemoteStatus::kTimeout:
+        impl_->query_failed_.fetch_add(1, std::memory_order_relaxed);
         return {QueryStatus::kTimeout, {}};
       case RemoteStatus::kUnavailable:
+        impl_->query_failed_.fetch_add(1, std::memory_order_relaxed);
         return {QueryStatus::kUnavailable, {}};
     }
   }
   // 主实例是本地快照，没有线往返；只按调用时刻复核一次预算。
   if (std::chrono::steady_clock::now() >= deadline) {
+    impl_->query_failed_.fetch_add(1, std::memory_order_relaxed);
     return {QueryStatus::kTimeout, {}};
   }
   std::lock_guard<std::mutex> data(impl_->data_mutex_);
+  impl_->query_ok_.fetch_add(1, std::memory_order_relaxed);
   return {QueryStatus::kOk, SnapshotLocked(*impl_, kind, name, backend)};
 }
 
@@ -1094,6 +1125,7 @@ int Registry::Watch(Kind kind, const std::string& name,
       if (initial) {
         try {
           initial(snapshot);
+          impl_->watch_dispatched_.fetch_add(1, std::memory_order_relaxed);
         } catch (...) {
           FY_ERROR("registry: watch callback threw");
         }
@@ -1110,6 +1142,24 @@ void Registry::Unwatch(int id) {
   watches.erase(std::remove_if(watches.begin(), watches.end(),
                                [id](const WatchEntry& w) { return w.id == id; }),
                 watches.end());
+}
+
+RegistryStats Registry::Stats() {
+  RegistryStats stats;
+  stats.registered = impl_->registered_.load(std::memory_order_relaxed);
+  stats.unregistered = impl_->unregistered_.load(std::memory_order_relaxed);
+  stats.query_ok = impl_->query_ok_.load(std::memory_order_relaxed);
+  stats.query_failed = impl_->query_failed_.load(std::memory_order_relaxed);
+  stats.watch_dispatched =
+      impl_->watch_dispatched_.load(std::memory_order_relaxed);
+  stats.reconcile_ok = impl_->reconcile_ok_.load(std::memory_order_relaxed);
+  stats.reconcile_failed =
+      impl_->reconcile_failed_.load(std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> data(impl_->data_mutex_);
+    stats.records = static_cast<std::uint64_t>(impl_->records_.size());
+  }
+  return stats;
 }
 
 }  // namespace discovery

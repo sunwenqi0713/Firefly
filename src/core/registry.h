@@ -111,6 +111,35 @@ struct QueryResult {
   std::vector<EndpointRecord> records;
 };
 
+// ---------------- 注册中心诊断计数 ----------------
+// 只统计实现方能真正观测到的事件；观测不到的类别宁可留 0，也不给近似值。
+// - records：快照时刻本实例持有的记录数（含从远端广播/对账补充的记录）。
+// - registered / unregistered：本实例成功落表、移除的累计条数。
+// - query_ok / query_failed：`IRegistry::Query` 的结局计数；failed 覆盖
+//   kTimeout 与 kUnavailable 两种失败。Watch 内部的初始快照查询与定期对账
+//   不在此列，它们各自有计数。
+// - watch_dispatched：向订阅者成功派发的快照次数（初始快照也计一次/每订阅者）。
+// - reconcile_ok / reconcile_failed：Follower 对账轮次的结局（主实例恒为 0）。
+// - elections / replayed：留给后继选举与注册重放；当前实现没有这两条路径，
+//   恒为 0，触发点在 2.1 落地时定义。
+// 「断连」在本层没有独立信号：只能通过远端交互失败（query_failed /
+// reconcile_failed）间接观察，故不单独设字段。
+//
+// 重置时机：计数属于注册中心实例。`Clear()`/`Stop()` 清空记录时一并归零；
+// 单次查询、单轮对账都不重置。
+struct RegistryStats {
+  std::uint64_t records = 0;
+  std::uint64_t registered = 0;
+  std::uint64_t unregistered = 0;
+  std::uint64_t query_ok = 0;
+  std::uint64_t query_failed = 0;
+  std::uint64_t watch_dispatched = 0;
+  std::uint64_t reconcile_ok = 0;
+  std::uint64_t reconcile_failed = 0;
+  std::uint64_t elections = 0;
+  std::uint64_t replayed = 0;
+};
+
 // ---------------- IRegistry ----------------
 class IRegistry {
  public:
@@ -135,6 +164,9 @@ class IRegistry {
   virtual void Unwatch(int id) = 0;
   // 幂等：停线程/监听器，清空记录与订阅；可再次 Register/Watch 重启。
   virtual void Clear() = 0;
+  // 诊断计数快照。默认实现返回全零：观测不到的实现如实返回 0，不得伪造。
+  // 计数只增不减，`Clear()`/`Stop()` 之后归零（见 RegistryStats 注释）。
+  virtual RegistryStats Stats() { return RegistryStats{}; }
 };
 
 }  // namespace detail

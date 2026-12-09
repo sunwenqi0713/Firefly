@@ -155,8 +155,9 @@ class Service : public ServiceBase {
   /**
    * @brief 取累计统计快照。
    *
-   * @return recv 为收到并派发到回调的请求条数，sent 为成功写回的响应条数；
-   *         dropped 与 queue_depth 对 Service 恒为 0。
+   * @return recv 为收到并派发到回调的请求条数；sent 为成功写回的响应条数；
+   *         oversize 为因请求或响应超过 kMaxPayloadBytes 而未派发/被替换的条数；
+   *         dropped、queue_depth、evicted 与 history_capacity 对 Service 恒为 0。
    * @par 线程安全
    * 计数由内部原子量维护，可从任意线程调用；不得与 Shutdown() 并发。
    */

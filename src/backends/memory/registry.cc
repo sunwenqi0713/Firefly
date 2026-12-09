@@ -1,6 +1,7 @@
 #include "core/backend_access.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -64,6 +65,7 @@ class MemoryRegistry final : public IRegistry {
         if (rec.backend.empty()) rec.backend = "memory";
         records_[rec.id] = rec;
         by_key_[Key(rec.kind, rec.name)].insert(rec.id);
+        registered_.fetch_add(1, std::memory_order_relaxed);
         snapshot = SnapshotLocked(rec.kind, rec.name);
       }
       watchers = WatchersLocked(rec.kind, rec.name);
@@ -92,6 +94,7 @@ class MemoryRegistry final : public IRegistry {
           kit->second.erase(id);
           if (kit->second.empty()) by_key_.erase(kit);
         }
+        unregistered_.fetch_add(1, std::memory_order_relaxed);
         snapshot = SnapshotLocked(kind, name);
       }
       watchers = WatchersLocked(kind, name);
@@ -103,13 +106,16 @@ class MemoryRegistry final : public IRegistry {
   QueryResult Query(RegistryKind kind, const std::string& name,
                     const std::string& backend, Deadline deadline) override {
     if (std::chrono::steady_clock::now() >= deadline) {
+      query_failed_.fetch_add(1, std::memory_order_relaxed);
       return {QueryStatus::kTimeout, {}};
     }
     std::lock_guard<std::mutex> data(data_mutex_);
     // 取锁等待也可能吞掉预算：拿到锁后按同一 deadline 复核一次。
     if (std::chrono::steady_clock::now() >= deadline) {
+      query_failed_.fetch_add(1, std::memory_order_relaxed);
       return {QueryStatus::kTimeout, {}};
     }
+    query_ok_.fetch_add(1, std::memory_order_relaxed);
     return {QueryStatus::kOk, ViewFor(SnapshotLocked(kind, name), backend)};
   }
 
@@ -161,6 +167,26 @@ class MemoryRegistry final : public IRegistry {
       std::lock_guard<std::mutex> sub(sub_mutex_);
       watches_.clear();
     }
+    // 计数随实例生命周期：清空记录时一并归零。
+    registered_.store(0, std::memory_order_relaxed);
+    unregistered_.store(0, std::memory_order_relaxed);
+    query_ok_.store(0, std::memory_order_relaxed);
+    query_failed_.store(0, std::memory_order_relaxed);
+    watch_dispatched_.store(0, std::memory_order_relaxed);
+  }
+
+  RegistryStats Stats() override {
+    RegistryStats stats;
+    stats.registered = registered_.load(std::memory_order_relaxed);
+    stats.unregistered = unregistered_.load(std::memory_order_relaxed);
+    stats.query_ok = query_ok_.load(std::memory_order_relaxed);
+    stats.query_failed = query_failed_.load(std::memory_order_relaxed);
+    stats.watch_dispatched = watch_dispatched_.load(std::memory_order_relaxed);
+    {
+      std::lock_guard<std::mutex> data(data_mutex_);
+      stats.records = static_cast<std::uint64_t>(records_.size());
+    }
+    return stats;
   }
 
  private:
@@ -186,12 +212,13 @@ class MemoryRegistry final : public IRegistry {
   }
 
   // 逐订阅者计算视图：不同 backend 的 watcher 只看到各自后端的记录。
-  static void Dispatch(const std::vector<WatchEntry>& watchers,
-                       const std::vector<EndpointRecord>& snapshot) {
+  void Dispatch(const std::vector<WatchEntry>& watchers,
+                const std::vector<EndpointRecord>& snapshot) {
     for (const auto& w : watchers) {
       if (!w.cb) continue;
       try {
         w.cb(ViewFor(snapshot, w.backend));
+        watch_dispatched_.fetch_add(1, std::memory_order_relaxed);
       } catch (...) {
         FY_ERROR("memory registry: watch callback threw");
       }
@@ -207,6 +234,14 @@ class MemoryRegistry final : public IRegistry {
   std::vector<WatchEntry> watches_;
   EndpointRecordId next_id_ = 1;
   int next_watch_id_ = 1;
+
+  // 诊断计数（见 core/registry.h 的 RegistryStats）；内存后端没有远端交互，
+  // reconcile_* 与 elections/replayed 恒为 0。
+  std::atomic<std::uint64_t> registered_{0};
+  std::atomic<std::uint64_t> unregistered_{0};
+  std::atomic<std::uint64_t> query_ok_{0};
+  std::atomic<std::uint64_t> query_failed_{0};
+  std::atomic<std::uint64_t> watch_dispatched_{0};
 };
 
 }  // namespace

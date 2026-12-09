@@ -39,6 +39,9 @@ class NngRegistry final : public IRegistry {
     discovery::Registry::instance().Unwatch(id);
   }
   void Clear() override { discovery::Registry::instance().Stop(); }
+  RegistryStats Stats() override {
+    return discovery::Registry::instance().Stats();
+  }
 };
 
 std::mutex g_assembly_mutex;

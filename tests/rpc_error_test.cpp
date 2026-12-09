@@ -1,6 +1,8 @@
 // rpc_error_test.cpp：同一 Client 上区分 timeout / service-not-found /
 // 业务失败 / 反序列化失败四个 ErrorCode。
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <string>
@@ -71,6 +73,21 @@ int main() {
   std::string payload;
   if (firefly::detail::DecodeResponse("BAD!MAGIC!!!", &decoded, &payload)) return 40;
   if (firefly::detail::DecodeResponse("FFRP", &decoded, &payload)) return 41;
+
+  // 5b) 新增码的线上映射：kMessageTooLarge 用显式 100，可被新端解出；
+  // 落在 14..99 空档里的状态一律判帧非法（旧端看到 100 也走这条路径，
+  // 从而映射为 kSerialization，不会误当成业务成功）。
+  const std::string oversized =
+      firefly::detail::EncodeResponse(ErrorCode::kMessageTooLarge, "");
+  if (oversized.size() != firefly::kRpcFrameHeaderBytes) return 42;
+  if (!firefly::detail::DecodeResponse(oversized, &decoded, &payload)) return 43;
+  if (decoded != ErrorCode::kMessageTooLarge || !payload.empty()) return 44;
+  std::string gap = oversized;
+  const std::uint32_t unknown_status = 14;
+  std::memcpy(&gap[4], &unknown_status, sizeof(unknown_status));
+  decoded = ErrorCode::kOk;
+  if (firefly::detail::DecodeResponse(gap, &decoded, &payload)) return 45;
+  if (decoded != ErrorCode::kOk) return 46;  // 失败时不得改写输出码
 
   // 服务端报 kSerialization 也能通过帧传回客户端
   auto svc2 = node->CreateService<CalcRequest, CalcResponse>(

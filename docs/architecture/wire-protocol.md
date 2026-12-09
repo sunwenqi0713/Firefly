@@ -27,10 +27,11 @@
 规则：
 
 - **本机字节序**，不带网络字节序转换。跨异构字节序部署不在支持范围内。
-- `status` 的合法上界固定为 `ErrorCode::kTransport`（枚举序位置）。超出即判帧非法。
+- `status` 的合法取值是 `0..ErrorCode::kTransport`（枚举序位置）**加上**显式取值 `100` 的 `kMessageTooLarge`；其余数值判帧非法。`kMessageTooLarge` 取 100 就是为了不改变既有码的线上数值：旧版只接受 `0..kTransport`，看到 100 判帧非法并映射为 `kSerialization`，这是为旧端定义的映射。
 - `kCancelled` 是**本地终态**，不进入协议帧，因此不随其加入而放宽上界。
-- 解码失败（magic 不符、长度 < 8、status 越界）一律映射为 `ErrorCode::kSerialization`。
+- 解码失败（magic 不符、长度 < 8、status 非法）一律映射为 `ErrorCode::kSerialization`。
 - 为什么需要 `status`：早期实现用「空响应帧」表示失败，客户端无法区分业务失败、超时、服务不存在与反序列化失败，全部折叠为 nullptr。
+- payload 上限由应用层统一裁决（见 [contracts.md](contracts.md) §4）：超过 `kMaxPayloadBytes` 的响应不会按原样发出，服务端改回一条 8 字节、不带负载的 `kMessageTooLarge` 帧，因此帧本身仍可能出现在线上，且总能被对端接收。
 
 ## 3. 发现文本协议
 
@@ -74,7 +75,8 @@ Follower 丢弃字段不足、`kind` 未知或 `id` 非法的帧，只损失该�
 | 对象 | 承诺 |
 | --- | --- |
 | Pub/Sub 载荷 | 裸 Protobuf 字节格式不变。字段增删遵循 [contracts.md](contracts.md) §9 |
-| FFRP 帧 | 魔数、字段顺序、`status` 语义与上界不变。新增状态码只能追加在 `kTransport` 之前并同步放宽上界 |
+| FFRP 帧 | 魔数、字段顺序、`status` 语义不变；`0..kTransport` 的既有数值不得改变。新增状态码用**显式远离该区间的取值**（如 `kMessageTooLarge = 100`）并同步放宽解码白名单，旧端按 `kSerialization` 处理 |
+| 数据面载荷上限 | 新增：单条负载上限 8 MiB（[contracts.md](contracts.md) §4）。这是**行为收紧**，旧版无上限，因此升级前需确认业务负载在限内；超限时新版明确失败、旧版照常发送 |
 | 发现文本协议 | 新字段**只允许追加在行尾**，旧版必须能忽略。已追加：`id`、`backend`；`QLIST` 不可用时新版回退 `LIST` |
 | 公共 API | 保持公开头路径、`firefly::firefly`、端点创建方式与公开结果语义。**源码兼容**为范围，无二进制 ABI 承诺（G11） |
 | 构建 | `FIREFLY_WITH_NNG` 为可选开关，默认 ON，不改变既有构建方式 |

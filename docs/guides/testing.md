@@ -6,7 +6,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`fake_transport_test`（角色状态映射）、`creation_failure_test`、`endpoint_lifecycle_test` |
+| `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型与诊断计数）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义/发现预算）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`message_size_test`（双后端尺寸上限）、`receive_limit_test`（NNG 传输层接收硬上限）、`fake_transport_test`（角色状态映射与接收侧尺寸守卫）、`creation_failure_test`、`endpoint_lifecycle_test` |
 | `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`port_allocation_test`（操作系统分配端口）、`signal_shutdown_test`（POSIX 信号，仅 POSIX 构建）、`interop_helper.cpp` + `run_interop_pair.py` |
 | `tests/downstream/` | 安装/集成门禁的消费者工程（不是 CTest 用例），由 `scripts/check_install.sh` 驱动 |
 | `tests/support/` | `test_messages.proto` 等共享消息定义 |

@@ -43,6 +43,20 @@ struct ServiceCore final : ServiceHandle {
     callbacks_cv_.wait(lock, [this] { return in_flight_ == 0; });
   }
 
+  // 应答统一出口：编码好的帧写回原 token，并统计与告警。
+  void ReplyFrame(std::unique_ptr<ReplyToken> token, const std::string& frame) {
+    const Deadline reply_deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    TransferStatus send_status =
+        responder->Reply(std::move(token), frame, reply_deadline);
+    if (send_status == TransferStatus::kOk) {
+      sent_count_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      FY_WARN("service[%s]: reply: %d", service_name.c_str(),
+              static_cast<int>(send_status));
+    }
+  }
+
   void WorkerLoop() {
     while (running_.load(std::memory_order_acquire)) {
       // 绝对截止时间每轮重算；适配器内部在每个阻塞点前再重算剩余预算。
@@ -59,6 +73,17 @@ struct ServiceCore final : ServiceHandle {
       if (status != TransferStatus::kOk) {
         FY_WARN("service[%s]: recv: %d", service_name.c_str(),
                 static_cast<int>(status));
+        continue;
+      }
+      // 请求方向是裸 protobuf 负载。超限时不调用业务回调，但仍用同一 token
+      // 应答一个 kMessageTooLarge 的帧：调用方立刻拿到确定结果，不必等到
+      // 自己的预算耗尽，也不会把"框架拒收"误当成服务端执行过。
+      if (req_bytes.size() > kMaxPayloadBytes) {
+        oversize_count_.fetch_add(1, std::memory_order_relaxed);
+        FY_WARN("service[%s]: request %zu bytes > limit %zu, not dispatched",
+                service_name.c_str(), req_bytes.size(), kMaxPayloadBytes);
+        ReplyFrame(std::move(token),
+                   EncodeResponse(ErrorCode::kMessageTooLarge, ""));
         continue;
       }
       recv_count_.fetch_add(1, std::memory_order_relaxed);
@@ -87,17 +112,16 @@ struct ServiceCore final : ServiceHandle {
       }
 
       // 帧编码与业务错误码仍由 Core 负责；适配器只发送字节且回传 token。
-      std::string frame = EncodeResponse(code, payload);
-      const Deadline reply_deadline =
-          std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-      TransferStatus send_status =
-          responder->Reply(std::move(token), frame, reply_deadline);
-      if (send_status == TransferStatus::kOk) {
-        sent_count_.fetch_add(1, std::memory_order_relaxed);
-      } else {
-        FY_WARN("service[%s]: reply: %d", service_name.c_str(),
-                static_cast<int>(send_status));
+      // 响应超限时改为回一个不带负载的 kMessageTooLarge 帧：帧头只有 8 字节，
+      // 一定能发出去，调用方因此拿到确定原因而不是等到超时。
+      if (payload.size() > kMaxPayloadBytes) {
+        oversize_count_.fetch_add(1, std::memory_order_relaxed);
+        FY_WARN("service[%s]: response %zu bytes > limit %zu, replaced by error",
+                service_name.c_str(), payload.size(), kMaxPayloadBytes);
+        code = ErrorCode::kMessageTooLarge;
+        payload.clear();
       }
+      ReplyFrame(std::move(token), EncodeResponse(code, payload));
     }
     FY_INFO("service[%s]: worker exit", service_name.c_str());
   }
@@ -148,6 +172,7 @@ struct ServiceCore final : ServiceHandle {
 
   std::atomic<std::uint64_t> recv_count_{0};
   std::atomic<std::uint64_t> sent_count_{0};
+  std::atomic<std::uint64_t> oversize_count_{0};
 };
 
 // 创建期失败回滚：运行期自保活只在所有失败点之后建立；此前失败由 guard
@@ -225,6 +250,7 @@ EndpointStats ServiceStats(const ServiceHandle* handle) {
   if (!core) return stats;
   stats.recv = core->recv_count_.load(std::memory_order_relaxed);
   stats.sent = core->sent_count_.load(std::memory_order_relaxed);
+  stats.oversize = core->oversize_count_.load(std::memory_order_relaxed);
   return stats;
 }
 

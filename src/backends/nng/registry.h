@@ -39,6 +39,7 @@ using firefly::detail::MakeEndpointId;
 using firefly::detail::QueryResult;
 using firefly::detail::QueryStatus;
 using firefly::detail::RegistryKind;
+using firefly::detail::RegistryStats;
 using firefly::detail::WatchCallback;
 
 const char* KindToString(Kind k);
@@ -78,6 +79,7 @@ class Registry final : public IRegistry {
             const std::string& backend, WatchCallback&& cb) override;
   void Unwatch(int id) override;
   void Clear() override { Stop(); }
+  RegistryStats Stats() override;
 
  private:
   Registry();

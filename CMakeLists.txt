@@ -350,6 +350,23 @@ else()
            COMMAND firefly_backend_contract_test memory)
 endif()
 
+# 2.3 回归：应用层尺寸上限（同一份源在两个后端各跑一遍）。
+add_executable(firefly_message_size_test tests/contract/message_size_test.cpp)
+target_link_libraries(firefly_message_size_test PRIVATE firefly test_messages)
+use_firefly_internal(firefly_message_size_test)
+if(FIREFLY_WITH_NNG)
+  # 默认聚合库含 NNG 注入；补内存角色 object 才能在同一次运行里造内存后端。
+  target_link_libraries(firefly_message_size_test PRIVATE
+      firefly_memory_role_objects)
+  add_test(NAME message_size_memory COMMAND firefly_message_size_test memory)
+  add_test(NAME message_size_nng COMMAND firefly_message_size_test nng)
+  set_tests_properties(message_size_nng PROPERTIES
+      RESOURCE_LOCK firefly_registry_port
+      ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37411;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37412")
+else()
+  add_test(NAME message_size_memory COMMAND firefly_message_size_test memory)
+endif()
+
 # 旧版 raw-NNG 进程与新版公开 API 进程的线兼容辅助程序（仅 NNG 后端）
 if(FIREFLY_WITH_NNG)
   add_executable(firefly_interop_helper tests/integration/interop_helper.cpp)
@@ -394,6 +411,18 @@ endif()
 if(NOT WIN32)
   add_firefly_test(firefly_signal_shutdown_test
       tests/integration/signal_shutdown_test.cpp)
+endif()
+
+# 2.3 回归：NNG 传输层接收硬上限（超限帧在分配之前就被丢弃）与恢复。
+if(FIREFLY_WITH_NNG)
+  add_executable(firefly_receive_limit_test
+      tests/contract/receive_limit_test.cpp)
+  target_link_libraries(firefly_receive_limit_test PRIVATE firefly test_messages)
+  use_firefly_internal(firefly_receive_limit_test)
+  add_test(NAME receive_limit_test COMMAND firefly_receive_limit_test)
+  set_tests_properties(receive_limit_test PROPERTIES
+      RESOURCE_LOCK firefly_registry_port
+      ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37413;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37414")
 endif()
 
 # 端口隔离：所有依赖注册中心的测试共享同一 RESOURCE_LOCK。
