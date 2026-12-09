@@ -25,9 +25,11 @@ namespace firefly {
 bool Init(const char* binary_name);
 
 /// @brief 框架当前是否正常运行（已 Init 且未进入关停流程）。
+/// @return 正常运行为 true；未初始化或已进入关停流程为 false。
 bool OK();
 
 /// @brief 是否已进入关停流程。
+/// @return 已进入关停流程为 true，否则为 false。
 bool IsShutdown();
 
 /**

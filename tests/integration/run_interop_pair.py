@@ -16,6 +16,7 @@ each CTest case has its own port pair and can run in parallel without a lock.
 import subprocess
 import sys
 import threading
+import time
 
 
 def main() -> int:
@@ -28,6 +29,9 @@ def main() -> int:
     markers = [marker_a, marker_b]
     outputs = [bytearray(), bytearray()]
     ready_event = threading.Event()
+    # B 进程若在打出 READY 之前就退出（典型是缺依赖 DLL 的 0xc0000135），
+    # 用它立刻失败，而不是把 60 秒等待跑满。
+    b_exited = threading.Event()
 
     def start(index: int):
         proc = subprocess.Popen(
@@ -43,6 +47,8 @@ def main() -> int:
                 if ready_marker and index == 1 and ready_marker.encode() in line:
                     ready_event.set()
             proc.wait()
+            if index == 1:
+                b_exited.set()
 
         thread = threading.Thread(target=drain)
         thread.start()
@@ -53,15 +59,26 @@ def main() -> int:
     procs = [None, started_b]
     threads.append(thread_b)
     if ready_marker:
-        if not ready_event.wait(60):
-            print("run_interop_pair: {} never became ready".format(mode_b),
-                  file=sys.stderr)
-            for proc in procs:
-                if proc is not None and proc.poll() is None:
-                    proc.kill()
-            for thread in threads:
-                thread.join()
-            return 1
+        deadline = time.monotonic() + 60
+        while not ready_event.is_set():
+            if b_exited.is_set():
+                # 进程已退出却没打出 READY：报出退出码，别把 60 秒等满。
+                for thread in threads:
+                    thread.join()
+                sys.stderr.write(outputs[1].decode("utf-8", errors="replace"))
+                print("run_interop_pair: {} exited with {} before {}".format(
+                    mode_b, started_b.returncode, ready_marker), file=sys.stderr)
+                return 1
+            if time.monotonic() >= deadline:
+                print("run_interop_pair: {} never became ready".format(mode_b),
+                      file=sys.stderr)
+                for proc in procs:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                for thread in threads:
+                    thread.join()
+                return 1
+            ready_event.wait(0.05)
     started_a, thread_a = start(0)
     procs[0] = started_a
     threads.append(thread_a)

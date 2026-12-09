@@ -31,9 +31,11 @@ class ServiceBase {
   virtual void Shutdown() = 0;
 
   /// @brief 取服务名。
+  /// @return 构造时传入的服务名，生命周期与服务端一致。
   const std::string& service_name() const { return service_name_; }
 
  protected:
+  /// 服务名；由构造函数写入，之后不再变更。
   std::string service_name_;
 };
 

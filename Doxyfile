@@ -36,6 +36,14 @@ WARN_AS_ERROR          = YES
 WARN_LOGFILE           =
 
 # 输出
+#
+# 显式关闭 Graphviz。这一项不能靠默认值：官方 1.9.8 的默认是 NO，而
+# Ubuntu 24.04 的 doxygen 包实际按 YES 走，同一个 Doxyfile 在本地与门禁
+# 上行为不同。门禁镜像只装 doxygen 不装 graphviz，按 YES 走时每个类图都会
+# 产生 "Problems running dot: exit code=127"，被当成文档告警而失败。
+# 关闭后不再生成 dot 渲染的继承/协作图，HTML 的分类与索引不受影响。
+# 若要恢复类图：两侧都安装 graphviz，并把本项改成 YES。
+HAVE_DOT               = NO
 GENERATE_HTML          = YES
 HTML_OUTPUT            = html
 GENERATE_TREEVIEW      = YES

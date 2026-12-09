@@ -48,13 +48,21 @@ jobs:
             *) echo "::error::Doxygen 版本与基线 1.9.x 不一致：$ver"; exit 1 ;;
           esac
 
-      # WARN_AS_ERROR=YES：任一未文档化公开符号、参数名不匹配、@param 缺说明
-      # 都会让本步骤以非零退出码失败。
+      # Doxyfile 的 WARN_AS_ERROR=YES 在 1.9.8 里是"遇到第一条告警立即中止"，
+      # CI 每轮只能看到一条，修起来要一轮一条。这里改成跑完整轮再把全部告警
+      # 打成 annotation 并整体失败：一次能看到全部条目，运行页也直接可读。
       - name: 生成 API 文档
         shell: bash
         run: |
           set -o pipefail
-          doxygen Doxyfile 2>&1 | tee doxygen.log
+          { cat Doxyfile; echo "WARN_AS_ERROR = NO"; } | doxygen - 2>&1 | tee doxygen.log
+          if grep -qE ': (warning|error):' doxygen.log; then
+            while IFS= read -r line; do
+              echo "::error::${line}"
+            done < <(grep -E ': (warning|error):' doxygen.log)
+            echo "::error::Doxygen 报告告警（完整清单见 doxygen-log 产物）"
+            exit 1
+          fi
 
       - name: 上传 Doxygen 日志
         if: always()

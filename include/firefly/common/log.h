@@ -40,6 +40,8 @@ namespace internal {
 void LogWrite(const char* tag, const char* file, int line, const char* fmt, ...);
 
 /// @brief 兼容旧调用方的占位实现。
+/// @param[in] who 旧接口的调用者标签；占位实现不使用。
+/// @param[in] err 旧接口的错误码；占位实现不使用。
 /// @return 恒返回 nullptr。
 /// @deprecated 不提供任何信息，改用 FY_ERROR 直接记录错误码。
 inline const char* ErrToString(const char* who, int err) {

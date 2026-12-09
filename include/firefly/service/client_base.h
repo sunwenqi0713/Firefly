@@ -30,12 +30,15 @@ class ClientBase {
   virtual void Shutdown() = 0;
 
   /// @brief 取目标服务名。
+  /// @return 构造时传入的服务名，生命周期与客户端一致。
   const std::string& ServiceName() const { return service_name_; }
 
   /// @brief 目标服务当前是否可被发现。
+  /// @return 注册中心返回至少一个可连接的服务端点时为 true。
   virtual bool ServiceIsReady() const = 0;
 
  protected:
+  /// 目标服务名；由构造函数写入，之后不再变更。
   std::string service_name_;
 };
 

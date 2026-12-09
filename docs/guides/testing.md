@@ -7,7 +7,8 @@
 | 路径 | 内容 |
 | --- | --- |
 | `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`fake_transport_test`（角色状态映射）、`creation_failure_test`、`endpoint_lifecycle_test` |
-| `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`interop_helper.cpp` + `run_interop_pair.py` |
+| `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`port_allocation_test`（操作系统分配端口）、`signal_shutdown_test`（POSIX 信号，仅 POSIX 构建）、`interop_helper.cpp` + `run_interop_pair.py` |
+| `tests/downstream/` | 安装/集成门禁的消费者工程（不是 CTest 用例），由 `scripts/check_install.sh` 驱动 |
 | `tests/support/` | `test_messages.proto` 等共享消息定义 |
 | `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`callback_contract`、`stats`、`shutdown`、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`review_regression` |
 
@@ -36,7 +37,8 @@ ctest --test-dir build -R '^cross_'
 | 分组 | 何时构建 | 说明 |
 | --- | --- | --- |
 | `core-tests` | 两种开关 | 不直接依赖 NNG；OFF 时默认注入为内存后端 |
-| `nng-tests` | 仅 ON | `discovery_test`、`interop_helper`、共享契约的 NNG 实例 |
+| `nng-tests` | 仅 ON | `discovery_test`、`port_allocation_test`、`interop_helper`、共享契约的 NNG 实例 |
+| `posix-signals` | 仅 POSIX | `signal_shutdown_test`：子进程 SIGINT/SIGTERM、重复信号、`Clear()` 后重新 `Init()` |
 | `shared-backend-contract` | 内存实例始终；NNG 实例仅 ON | `backend_contract_memory` / `backend_contract_nng` 两份实例 |
 | `cross-process` | 仅 ON | 7 个两进程用例 |
 
@@ -48,7 +50,20 @@ ctest --test-dir build -R '^cross_'
 
 **新增后端时不许复制这个文件**，只加一个后端分支并在 CMake 注册新实例（见 [adding-backend.md](adding-backend.md)）。复制会让两份断言逐渐分叉，而分叉的契约等于没有契约。
 
-## 5. 跨进程互测
+## 5. 环境相关的两组回归
+
+| 用例 | 触发条件 | 断言 |
+| --- | --- | --- |
+| `port_allocation_test` | 仅 NNG 后端 | 并行创建 4 Writer + 3 Service 后，发现层地址都是 `tcp://127.0.0.1:PORT`；Reader/Client 真实拨号成功；释放端点后同一地址可重新监听；`Bind` 失败时 `error` 非空，回读解析拒绝 0 端口与不可解析串 |
+| `signal_shutdown_test` | 仅 POSIX | 子进程进入等待后收 SIGINT/SIGTERM，`WaitForShutdownFor()` 在有限时间内返回 true；重复信号不终止进程；`Clear()` 后重新 `Init()` 能再次等待关停 |
+
+两者都带 `RESOURCE_LOCK firefly_registry_port`：`port_allocation_test` 会启动发现主实例，
+`signal_shutdown_test` 会 `fork` 子进程，避免与其它发现端口用例互相干扰。
+
+`signal_shutdown_test` 在 Windows 上不构建：没有可移植的「向子进程发送 Ctrl+C」路径，
+Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsoleCtrlHandler` 处理。
+
+## 6. 跨进程互测
 
 `tests/integration/run_interop_pair.py` 用标准库启动两个进程，以 stderr 的 `*_READY` 标记作为启动屏障：
 
@@ -64,9 +79,19 @@ ctest --test-dir build -R '^cross_'
 
 各对端口互不重叠，因此不加共享锁；`interop_helper` 提供 8 个模式供用例组合调用。用例总数由 `scripts/verify.sh` 从 CTest 注册表读取（`-N -R '^cross_'`），新增用例不需要改脚本。
 
+屏障等待上限 60 秒；但被等待的进程若在打出 `*_READY` 之前就退出（典型是加载失败，Windows 上缺依赖 DLL 即 `0xc0000135`），脚本立刻以非 0 结束并报出退出码，不再等满 60 秒——否则一次「所有用例都没起来」的失败要白烧 2 分钟（7 组 × 60 秒 ÷ `-j4` 两轮），日志里还看不出原因。
+
 **失败处置**：`cross_pubsub_legacy_to_new` 在并行高负载下可能因 follower registry REQ 3 秒超时而缺 `LEGACY_PUB_OK`（见 [known-gaps.md](../architecture/known-gaps.md) EV1）。`verify.sh` 只对这类失败做最多 3 次有限重试并留日志。**不得**通过放宽断言、加大超时或删除用例让流水变绿。
 
-## 6. 新增测试的规则
+## 7. 安装与消费门禁
+
+`scripts/check_install.sh` 不是 CTest 用例：它安装构建产物，再驱动 `tests/downstream`
+以四种组合配置/构建/运行消费者工程（`find_package` × `firefly::firefly`、
+`find_package` × `firefly::core`、`add_subdirectory` × `firefly::firefly`，以及 NNG OFF
+的 `find_package` 消费）。消费者工程自身断言 `INTERFACE_COMPILE_FEATURES` 含
+`cxx_std_17`，`BUILD_TESTING=OFF` 时断言 CMakeCache 无 `PROTOC_EXE` 且注册测试数为 0。
+
+## 8. 新增测试的规则
 
 | 场景 | 放哪 | 必须 |
 | --- | --- | --- |
@@ -75,15 +100,21 @@ ctest --test-dir build -R '^cross_'
 | 改动线协议 | `tests/integration/` + `cross_*` | 补一条旧版↔新版用例 |
 | 修复已知差距 | 对应分组 | 用例名体现该场景，并在 [known-gaps.md](../architecture/known-gaps.md) 删行、在 [contracts.md](../architecture/contracts.md) 附录 A 登记 |
 | 公共头变更 | `header_check` + `no_leak_check` | 两条都必须通过 |
+| 构建 / 安装契约 | `scripts/check_install.sh` + `tests/downstream` | 两种接入方式都覆盖，不只验 `find_package` |
+| 信号 / 端口等环境相关行为 | 对应分组（仅该平台构建） | 在用例注释里写明为何只在该平台构建 |
 
 命名与断言原则：用例名描述**可观察行为**（`service_release_stops_old_client`），不描述实现；不用 `sleep` 等待，改用 future/条件变量控制时序（`backend_contract_test` 的 deadline 用例是参考写法）。
 
-## 7. 排障
+## 9. 排障
 
 | 现象 | 先查 |
 | --- | --- |
 | 链接到非预期后端 | 配置日志的 `NNG backend ENABLED/DISABLED` |
+| Windows 上用例秒退、`ctest` 一片红但看不到任何断言 | 测试进程找不到依赖 DLL（`0xc0000135`）：`VCPKG_APPLOCAL_DEPS=OFF` 时不把 DLL 拷到产物旁，需把 `vcpkg_installed/<triplet>/debug/bin` 加进 `PATH` |
+| 全新构建目录一配置就失败：`Could not find PROTOC_EXE` | 关掉 NNG 不等于关掉 Protobuf；新目录必须显式给依赖来源（vcpkg toolchain 或 `CMAKE_PREFIX_PATH`） |
 | 契约用例在 OFF 构建下 SegFault | 是否在同一构建目录切换过 `CMAKE_PREFIX_PATH`（EV2），换全新目录 |
 | 跨进程用例偶发缺 `*_OK` | 是否 `-j6` 高负载（EV1）；单跑 `-R '^cross_'` 复现 |
 | 发现相关用例串扰 | 是否漏了 `RESOURCE_LOCK firefly_registry_port` |
 | 公共头泄漏后端符号 | `python tools/check_no_leak.py` |
+| 改了项目头但对象没重编译 | `bash scripts/check_header_deps.sh <build>`；确认 `VSLANG=1033` 且构建在 MSVC 环境中 |
+| 下游 `find_package(firefly)` 缺 C++17 | 目标接口是否仍有 `cxx_std_17`；用 `tests/downstream` 复现 |

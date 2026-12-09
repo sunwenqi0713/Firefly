@@ -31,12 +31,15 @@ class WriterBase {
   virtual void Shutdown() = 0;
 
   /// @brief 通道当前是否有 Reader 订阅。
+  /// @return 查询到至少一个存活 Reader 时为 true。
   virtual bool HasReader() { return false; }
 
   /// @brief 取写入的通道名。
+  /// @return 创建时指定的通道名，生命周期与端点一致。
   virtual const std::string& GetChannelName() const = 0;
 
   /// @brief 是否已 Init() 且未 Shutdown()。
+  /// @return 可用状态为 true；未初始化或已关停为 false。
   virtual bool IsInit() const = 0;
 };
 

@@ -16,7 +16,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # ---------------------------------------------------------------------------
 option(FIREFLY_WITH_NNG "Build the NNG transport and discovery backend" ON)
 
-find_package(protobuf CONFIG REQUIRED)
+# Protobuf 查找：CONFIG → MODULE 回退，以 protobuf::libprotobuf 为唯一成功判据。
+# 与安装包配置共用 cmake/FireflyFindProtobuf.cmake，避免两处判定漂移。
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/FireflyFindProtobuf.cmake")
+firefly_find_protobuf(FIREFLY_PROTOBUF_FOUND)
+if(NOT FIREFLY_PROTOBUF_FOUND)
+  message(FATAL_ERROR
+      "Firefly: protobuf not found. Provide a CMake package (CONFIG) or a "
+      "FindProtobuf-compatible installation (MODULE) exposing "
+      "protobuf::libprotobuf.")
+endif()
 find_package(Threads REQUIRED)       # 提供 std::thread；Linux 上等价于 -pthread
 if(FIREFLY_WITH_NNG)
   find_package(nng CONFIG REQUIRED)  # 仅 NNG 后端需要
@@ -113,6 +122,8 @@ target_include_directories(firefly_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_link_libraries(firefly_core PUBLIC protobuf::libprotobuf Threads::Threads)
+# 目标接口自带 C++17 要求：消费者不必自己 set(CMAKE_CXX_STANDARD 17)。
+target_compile_features(firefly_core PUBLIC cxx_std_17)
 target_compile_definitions(firefly_core PUBLIC
     FIREFLY_WITH_NNG=${FIREFLY_WITH_NNG_DEFINE})
 add_library(firefly::core ALIAS firefly_core)
@@ -123,9 +134,10 @@ if(FIREFLY_WITH_NNG)
       $<TARGET_OBJECTS:firefly_nng_injection_objects>)
   target_include_directories(firefly_nng PUBLIC
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>)
+      $<INSTALL_INTERFACE:include>)
   target_link_libraries(firefly_nng PUBLIC
       nng::nng protobuf::libprotobuf Threads::Threads)
+  target_compile_features(firefly_nng PUBLIC cxx_std_17)
   add_library(firefly::nng ALIAS firefly_nng)
   set(FIREFLY_BACKEND_OBJECTS
       $<TARGET_OBJECTS:firefly_nng_role_objects>
@@ -145,6 +157,7 @@ target_include_directories(firefly PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_link_libraries(firefly PUBLIC protobuf::libprotobuf Threads::Threads)
+target_compile_features(firefly PUBLIC cxx_std_17)
 target_compile_definitions(firefly PUBLIC
     FIREFLY_WITH_NNG=${FIREFLY_WITH_NNG_DEFINE})
 if(FIREFLY_WITH_NNG)
@@ -152,6 +165,13 @@ if(FIREFLY_WITH_NNG)
 endif()
 if(MSVC)
   target_compile_options(firefly PUBLIC /utf-8 /EHsc)
+  # 公共头含中文注释：三个对外 target 都要把 /utf-8 传给消费者。缺了它，
+  # 中文代码页（936）会把 UTF-8 注释的尾字节当成前导字节，吞掉换行。
+  foreach(_public_tgt IN ITEMS firefly_core firefly_nng)
+    if(TARGET ${_public_tgt})
+      target_compile_options(${_public_tgt} PUBLIC /utf-8)
+    endif()
+  endforeach()
 endif()
 
 # 公开边界自检：对外 target 的 INTERFACE include 只能是 include/。若日后有人
@@ -409,6 +429,9 @@ install(TARGETS ${FIREFLY_INSTALL_TARGETS}
         RUNTIME DESTINATION bin
         INCLUDES DESTINATION include)
 install(DIRECTORY include/ DESTINATION include)
+# 包配置在消费侧复用同一套 Protobuf 判定，不复制粘贴。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/FireflyFindProtobuf.cmake"
+        DESTINATION lib/cmake/firefly)
 
 install(EXPORT FireflyTargets
         FILE FireflyTargets.cmake

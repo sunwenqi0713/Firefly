@@ -39,9 +39,11 @@ class ReaderBase {
   virtual void ClearData() = 0;
 
   /// @brief 观察缓存是否为空。
+  /// @return 无缓存消息时为 true；回调模式下恒为 true。
   virtual bool Empty() const = 0;
 
   /// @brief 自上次清空后是否收到过消息。
+  /// @return 收到过至少一条消息后为 true，直到 ClearData() 重置。
   virtual bool HasReceived() const = 0;
 
   /// @brief 距最近一次收到消息的时间间隔。
@@ -49,15 +51,19 @@ class ReaderBase {
   virtual double GetDelaySec() const = 0;
 
   /// @brief 取累计统计快照；实时积压由其中的 queue_depth 提供。
+  /// @return 自端点创建以来累计的收发与丢弃计数。
   virtual EndpointStats Stats() const = 0;
 
   /// @brief 通道当前是否有 Writer 在发布。
+  /// @return 查询到至少一个存活 Writer 时为 true。
   virtual bool HasWriter() { return false; }
 
   /// @brief 取订阅的通道名。
+  /// @return 创建时指定的通道名，生命周期与端点一致。
   virtual const std::string& GetChannelName() const = 0;
 
   /// @brief 是否已 Init() 且未 Shutdown()。
+  /// @return 可用状态为 true；未初始化或已关停为 false。
   virtual bool IsInit() const = 0;
 };
 
