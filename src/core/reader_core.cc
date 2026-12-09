@@ -150,6 +150,8 @@ struct ReaderCore final : ReaderHandle {
 
   ReaderConfig config;
   std::shared_ptr<IRegistry> registry;
+  // 数据面后端标识：注册打标与 Watch/Has 过滤都用它（见 G2 契约）。
+  std::string backend_;
   OnBytesFunc on_bytes;
 
   std::unique_ptr<Subscriber> subscriber;
@@ -211,9 +213,11 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
   }
 
   // Reader 无监听地址也独立登记；id 由 Registry 分配，注销只认 id。
+  core->backend_ = endpoints->BackendName();
   EndpointRecord record;
   record.kind = RegistryKind::kReader;
   record.name = config.channel_name;
+  record.backend = core->backend_;
   core->record_id_ = registry->Register(record);
   if (core->record_id_ == 0) {
     return {nullptr, ErrorCode::kTransport,
@@ -222,7 +226,7 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
 
   // Watch 先回传当前一致快照，再派发后续增删；地址集合交给适配器去重建连。
   core->watch_id_ = registry->Watch(
-      RegistryKind::kWriter, config.channel_name,
+      RegistryKind::kWriter, config.channel_name, core->backend_,
       [weak = std::weak_ptr<ReaderCore>(core)](
           const std::vector<EndpointRecord>& snapshot) {
         auto self = weak.lock();
@@ -311,7 +315,8 @@ std::uint32_t ReaderGetHistoryDepth(const ReaderHandle* handle) {
 bool ReaderHasWriter(const ReaderHandle* handle) {
   auto* core = static_cast<const ReaderCore*>(handle);
   if (!core) return false;
-  return core->registry->Has(RegistryKind::kWriter, core->config.channel_name);
+  return core->registry->Has(RegistryKind::kWriter, core->config.channel_name,
+                             core->backend_);
 }
 
 EndpointStats ReaderStats(const ReaderHandle* handle) {

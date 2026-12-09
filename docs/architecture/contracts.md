@@ -98,10 +98,15 @@ stateDiagram-v2
 | 提交点处预算已耗尽 | `kTimeout` | 该请求跳过传输 |
 | 进入 `kSending` 后取消 | future 以 `kCancelled` 兑现，迟到结果被丢弃 | 服务端可能已执行。提交点已越过，本地不再阻止发送 |
 | `Exchange` 等待响应超时或连接失配 | `kTimeout` 或映射后的传输错误 | 远端执行结果可能未知。NNG 在失配后重建请求 socket；内存后端用每请求响应对象隔离结果 |
-| 当前服务无记录或队列已满 | `kServiceNotFound` 或 `kQueueFull` | 请求未提交到服务端 |
+| 发现查询在预算内未返回 | `kTimeout` | 该请求跳过传输 |
+| 发现层不可达或响应无法解析 | `kTransport` | 该请求跳过传输 |
+| 当前服务无记录 | `kServiceNotFound` | 该请求跳过传输 |
+| 队列已满 | `kQueueFull` | 该请求被拒绝 |
 | 收到合法响应 | 成功值或响应携带的业务错误码 | 只兑现当前请求一次。帧格式或解码失败返回 `kSerialization` |
 
-**时间边界。** `CommitSend` 是唯一提交点：之前的取消保证服务端 0 次执行；之后只能结束本地等待，远端结果未知。排队到期不依赖执行者进度，因此传入的 timeout 就是调用方的等待上限。发现查询本身不接收 deadline（`IRegistry::Query` 无时间参数），一次调用最长可阻塞到发现层自身超时后再被判过期，这是 G3 的剩余部分。后端接入须保留响应关联与绝对预算传递。有副作用的请求应使用幂等键或明确的重试策略。
+**时间边界。** `CommitSend` 是唯一提交点：之前的取消保证服务端 0 次执行；之后只能结束本地等待，远端结果未知。排队到期不依赖执行者进度，因此传入的 timeout 就是调用方的等待上限。发现查询接收与建连、发送、接收**同一条绝对 deadline**（`IRegistry::Query(kind, name, backend, deadline)`），预算在发现阶段由其自行裁决，因此调用方的 timeout 同时也是发现阶段的硬上限；发现查询不返回、注册中心不可达、服务确实不存在这三种结果分别映射到 `kTimeout`、`kTransport`、`kServiceNotFound`，不得互相折叠。后端接入须保留响应关联与绝对预算传递。有副作用的请求应使用幂等键或明确的重试策略。
+
+**重发与重试边界。** 传输层**不自动重发**：适配器在创建请求侧 socket 时关闭后端的重发机制（NNG 的 `REQ_RESENDTIME` 设为 0）。req0 默认会在重发周期到期或对端断连时再发一次同一个请求，那会让一次调用二次进入服务端 handler，而 Firefly 不要求业务幂等。因此一次 `SendRequest` 至多投递一次；`kTimeout` 只表示本地没在预算内等到响应，服务端可能已经执行、也可能从未收到。框架不做重试，需要重试的业务须自带幂等键或明确的重试策略。
 
 **关停。** `Client::Shutdown()` 先以 `kCancelled` 兑现全部排队与在途请求（每条只兑现一次），再关闭适配器唤醒仍在 `Exchange` 里的 I/O，最后等待执行者退出；不等待在途请求自然到期。
 
@@ -114,7 +119,8 @@ stateDiagram-v2
 默认 NNG 组合使用 Primary 与 Follower：第一个绑定发现地址的进程提供 REP 查询与 PUB 变更广播，其余进程用 REQ 查询并经 SUB 接收变更。Follower 首次 Watch 从 Primary 主动取得快照，并用本地修订记录保护查询期间已收到的变更。
 
 - 同一发现键的快照与增量应在有序派发域交付。查询开始后已观察到的更新或注销优先于旧快照。定期对账（3 秒）以主实例的权威快照**双向**对账：补上漏广播的新增，并移除远端已不存在的记录；只有「查询成功」才具权威性，查询失败（超时/不可达）保留本地记录等下一轮。
-- `Query()`、Watch 记录与就绪判定需共同维护兼容性。`backend` 字段支持过滤，但 Core 的连接与就绪路径尚未统一应用（G2）。
+- `Query()`、`Has()`、Watch 快照与就绪判定使用**同一** `backend` 规则：Core 以自己的数据面后端标识（`IEndpointFactory::BackendName()`）注册记录，并在查询、存在性判断与订阅时按同一标识过滤；空串表示不过滤。因此同名但后端不兼容的端点既不参与就绪判定，也不会被选为连接目标，而 `Watch` 只把本后端的地址交给 `UpdatePublishers`。旧记录缺 `backend` 时由 Registry 按自身默认后端补齐，同名后端的新版 Core 仍能看见旧版进程注册的端点。
+- `Query()` 返回三态结果：`kOk` 表示 `records` 是权威快照（可以为空），`kTimeout` 表示 deadline 之前没拿到结果，`kUnavailable` 表示注册中心不可达或响应无法解析。调用方必须区分「成功但没有记录」与「查询失败」；非主实例的远端查询按剩余预算设置 REQ 收发超时，不留用上一次的更短值。
 - `Clear()` 清理默认发现的记录与订阅，之后重新初始化可重启默认依赖。内存 Registry 可见范围限于进程内。数据端点绑定回环地址，发现 REP/PUB 地址由 `FIREFLY_DISCOVERY_REP_URL`、`FIREFLY_DISCOVERY_PUB_URL` 配置（后者只控制发现地址）。
 - Primary/Follower 角色在启动时确定。协议使用显式注册与注销，缺少进程租约回收与运行中 Primary 自动切换；部署时应把发现中心存续与端点存续视为独立状态。
 
@@ -123,6 +129,7 @@ stateDiagram-v2
 面向适配器的不可打折项（完整声明见 [endpoint_api.h](../../include/firefly/detail/endpoint_api.h) 与 [interfaces.h](../../src/core/interfaces.h)）：
 
 - `Deadline` 是 `steady_clock` **绝对时间点**。`Exchange` 在连接、发送、接收每个阻塞点**之前**重算剩余预算，任一步耗尽即 `kTimeout`；不得把传入值再加一次超时，也不得各步骤共用一次算出的剩余毫秒数。
+- 一次 `Exchange` **至多投递一次**：不得启用承载协议自身的自动重发（NNG req0 的 `REQ_RESENDTIME` 须设为 0）。重发会让同一次调用二次进入服务端 handler，破坏"取消只影响本地等待"与"每次调用只执行一次"的可预期性。
 - `UpdatePublishers` 收到**当前地址全集**：适配器自行去重、建连、断开已移除地址；重复传入同一集合必须是 no-op；空串地址忽略。
 - `ReplyToken` **不透明**：只有虚析构函数，具体类型留在适配器内。Core 只把 `Receive` 产出的 `unique_ptr` 原样交给 `Reply`（或让它在超时路径析构）。
 - 四角色的 `Close()` 都**幂等且可跨线程调用**：返回后任何阻塞 I/O 已被唤醒并以 `kClosed` 结束；此后新调用立即返回 `kClosed`。
@@ -157,7 +164,11 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 排队期间取消或到期，服务端执行次数为 0 | `concurrency_contract_test::rpc_queued_cancel_and_expiry`、`request_cancel_test` |
 | 每个请求只兑现一次；队列满以 `kQueueFull` 明确失败 | `concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`concurrency_contract_test::rpc_queue_full` |
 | Client 销毁或重建后，旧 `RequestHandle::Cancel()` 返回 false | `concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`request_cancel_test` |
-| 同步与异步共用有界队列与单 I/O 执行者；绝对 deadline 覆盖查询/连接/收发 | `concurrency_contract_test`、`backend_contract_test::absolute_deadline`、`rpc_timing_test::queued_deadline_settles_on_time` |
+| 同步与异步共用有界队列与单 I/O 执行者；绝对 deadline 覆盖发现/连接/收发 | `concurrency_contract_test`、`backend_contract_test::absolute_deadline`、`rpc_timing_test::queued_deadline_settles_on_time`、`rpc_timing_test::discovery_timeout_settles_budget` |
+| 发现阶段共用同一预算：查询超时 → `kTimeout`，不可达 → `kTransport`，空快照 → `kServiceNotFound`，三者都不提交发送 | `rpc_timing_test::discovery_timeout_settles_budget`、`rpc_timing_test::unavailable_maps_to_transport`、`rpc_timing_test::empty_snapshot_is_service_not_found`、`follower_query_budget`（真实 NNG 主实例不回复） |
+| 提交点之后建连/收发超时映射为 `kTimeout`，且只兑现一次 | `rpc_timing_test::connect_timeout_maps_to_timeout` |
+| 每次调用至多投递一次（后端不自动重发）；超时后 handler 仍在跑不重复执行，迟到响应不串到下一次调用 | `rpc_reconnect_test`（真实 NNG，`rpc_slow_service_no_duplicate` 段） |
+| 服务销毁后同名重建，同一 Client 重新发现并调用成功 | `rpc_reconnect_test`（`rpc_service_restart` 段） |
 | 提交点之前的取消不产生任何后端发送 | `rpc_timing_test::cancel_before_commit_no_send`、`review_regression_test`、`backend_contract_test::cancelled_request` |
 | 关停唤醒在途 I/O，且每条请求只兑现一次 | `rpc_timing_test::shutdown_releases_inflight`、`concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`request_cancel_test` |
 | 超时后到达的响应不得污染下一条请求 | `backend_contract_test::late_response_isolation`、`response_matching` |
@@ -180,6 +191,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 数据端点由操作系统分配端口：发布地址可拨号、端口互不重复、释放后可重新监听 | `port_allocation_test` |
 | `Bind` 失败带后端错误细节；回读不可解析（含 `:0`）时不发布地址 | `port_allocation_test` |
 | POSIX 信号只做异步信号安全通知；重复信号与 `Clear()` 后重新 `Init()` 都能再次等待关停 | `signal_shutdown_test`（仅 POSIX 构建） |
+| 同名不同后端的端点并存时，注册、查询、快照、就绪判定与 RPC 选路使用同一后端规则 | `backend_filter_test`（ON/OFF 双后端） |
 | 公开 target 自带 `cxx_std_17`，Protobuf 按 CONFIG → MODULE 回退，安装后 `find_package` 与 `add_subdirectory` 都能消费 | `scripts/check_install.sh` + `tests/downstream`（构建门禁，非 CTest） |
 
 测试分组、运行命令与跨进程端口约定见 [guides/testing.md](../guides/testing.md)。

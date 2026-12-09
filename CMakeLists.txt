@@ -259,7 +259,15 @@ if(FIREFLY_WITH_NNG)
   add_firefly_test(firefly_port_allocation_test
       tests/integration/port_allocation_test.cpp)
   use_firefly_internal(firefly_port_allocation_test)
+  # 2.2 回归：req0 不自动重发；慢服务超时不重复执行；服务重建后调用恢复。
+  add_firefly_test(firefly_rpc_reconnect_test
+      tests/integration/rpc_reconnect_test.cpp)
+  use_firefly_internal(firefly_rpc_reconnect_test)
 endif()
+# 2.2 G2 回归：注册、发现快照、就绪判定与连接选择使用同一后端规则。
+add_firefly_test(firefly_backend_filter_test
+    tests/contract/backend_filter_test.cpp)
+use_firefly_internal(firefly_backend_filter_test)
 add_firefly_test(firefly_e2e_test tests/integration/e2e_test.cpp)
 add_firefly_test(firefly_reader_test tests/integration/reader_test.cpp)
 add_firefly_test(firefly_client_test tests/integration/client_test.cpp)
@@ -317,6 +325,9 @@ if(FIREFLY_WITH_NNG)
   # P1 回归：广播字段转义（名称含 '|' 与 '\' 时不得切错位、不得让发现线程抛异常）。
   add_test(NAME follower_reconcile_escaped_name
            COMMAND firefly_follower_reconcile_test escaped-name)
+  # G3 回归：发现查询按调用方 deadline 超时，不等到发现层默认的 500ms。
+  add_test(NAME follower_query_budget
+           COMMAND firefly_follower_reconcile_test query-budget)
 endif()
 
 # 共享后端契约：同一测试源分别用内存与 NNG 显式后端各跑一遍。
@@ -392,9 +403,10 @@ set(FIREFLY_PORT_LOCK_TESTS
     deprecated_compat_test shutdown_test request_cancel_test duplicate_test
     endpoint_lifecycle_test callback_contract_test callback_context_test
     stats_test fake_transport_test creation_failure_test clear_wait_test review_regression_test
-    concurrency_contract_test registry_contract_test)
+    concurrency_contract_test registry_contract_test backend_filter_test)
 if(FIREFLY_WITH_NNG)
-  list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test)
+  list(APPEND FIREFLY_PORT_LOCK_TESTS discovery_test port_allocation_test
+      rpc_reconnect_test)
 endif()
 if(NOT WIN32)
   list(APPEND FIREFLY_PORT_LOCK_TESTS signal_shutdown_test)

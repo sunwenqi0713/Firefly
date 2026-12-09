@@ -32,8 +32,8 @@
 - **负面 / 成本**：**慢请求阻塞同一 Client 的后续请求**，慢回调延后同一端点的下一条消息。需要并发的场景必须由业务拆多个 Client。
 - **负面 / 成本**：同一 Client 的请求仍串行占用执行者；但排队请求在各自的 deadline 兑现 `kTimeout`，不必等前一条完成。
 - **负面 / 成本**：每个 Client 多一条到期线程，用固定成本换取"排队到期与执行者进度解耦"。
-- **负面 / 成本**：关停已能唤醒在途 I/O；剩余偏差来自 `IRegistry::Query` 不接收 deadline，发现查询最长可阻塞到发现层超时（known-gaps G3）。
-- **如何验证仍被遵守**：`concurrency_contract_test`（排队取消/到期不发送、只兑现一次、队列满、旧句柄失效）、`rpc_timing_test`（排队到期按 deadline 兑现、提交点前取消零发送、关停唤醒在途 I/O）、`backend_contract_test::absolute_deadline` / `late_response_isolation` / `callback_order` / `response_matching`、`request_cancel_test`。
+- **负面 / 成本**：关停已能唤醒在途 I/O。发现查询也接收同一条绝对 deadline（2026-12 修订，原为「`IRegistry::Query` 不接收 deadline」的偏差），因此调用方 timeout 同时是发现阶段的硬上限；代价是 `Query` 返回三态结果，调用方必须自行区分超时、不可达与空快照。
+- **如何验证仍被遵守**：`concurrency_contract_test`（排队取消/到期不发送、只兑现一次、队列满、旧句柄失效）、`rpc_timing_test`（排队到期按 deadline 兑现、提交点前取消零发送、关停唤醒在途 I/O、发现阶段超时与失败码映射）、`backend_contract_test::absolute_deadline` / `late_response_isolation` / `callback_order` / `response_matching`、`request_cancel_test`。
 
 ## 备选方案
 

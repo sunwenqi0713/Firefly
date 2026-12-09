@@ -395,6 +395,8 @@ class MemoryEndpointFactory final : public IEndpointFactory {
  public:
   MemoryEndpointFactory() : bus_(std::make_shared<MemoryBus>()) {}
 
+  const char* BackendName() const override { return "memory"; }
+
   std::unique_ptr<Publisher> CreatePublisher() override {
     return std::make_unique<MemoryPublisher>(bus_);
   }
