@@ -16,6 +16,7 @@
 | 0008 | [构建与运行基础收口（数据端口、POSIX 信号、消费门禁）](0008-build-runtime-baseline-batch1.md) | Accepted | 2026-12-02 | — |
 | 0009 | [单条消息负载固定上限，超限在应用层可预判失败](0009-payload-size-limit.md) | Accepted | 2026-12-02 | — |
 | 0010 | [实例级装配与所有权决定通信域隔离与有界排空](0010-instance-scoped-runtime-domains-and-drain.md) | Accepted | 2026-12-08 | — |
+| 0011 | [注册记录不做租约，假死主实例暂不支持接管](0011-registry-lease-and-false-dead-primary.md) | Accepted（No-go） | 2026-12-10 | — |
 
 ## 状态取值
 

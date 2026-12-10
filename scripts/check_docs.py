@@ -31,8 +31,10 @@ import unicodedata
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 跳过扫描的目录（构建产物、本地工具、依赖）
-SKIP_DIRS = {"build", "build-mem", "build-no-nng", "vcpkg_installed", ".git",
-             ".workbuddy", "docs/api", "tests/gen"}
+SKIP_DIRS = {"build", "build-release", "build-mem", "build-no-nng",
+             "vcpkg_installed", ".git", ".workbuddy", "docs/api", "tests/gen",
+             # 基线留档里的 md/csv 是脚本生成的产物，不是要维护的文档
+             "bench-out"}
 
 README_MAX_LINES = 120
 

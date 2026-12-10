@@ -41,6 +41,7 @@ struct RuntimeOptions {
   std::string domain;
   /// 显式指定发现中心地址；命名域必须成对给出，只给一个会被拒绝。
   std::string discovery_rep_url;
+  /// 发现中心的 PUB 地址；命名域显式配置时须与 discovery_rep_url 成对提供。
   std::string discovery_pub_url;
   /// 关停时的排空预算，默认 2 秒。预算只能缩短，不能延长。
   std::chrono::milliseconds drain_budget{2000};
@@ -55,6 +56,8 @@ enum class RuntimeState {
 };
 
 /// @brief 转换阶段为可读名字（日志与诊断用）。
+/// @param[in] state 要转换的关停阶段。
+/// @return 阶段的可读名称。
 const char* ToString(RuntimeState state);
 
 /// @brief 实例级运行时。
@@ -78,15 +81,20 @@ class Runtime {
   Runtime& operator=(const Runtime&) = delete;
 
   /// @brief 通信域名；默认实例为空串。
+  /// @return 实例的通信域名；默认域返回空字符串。
   const std::string& domain() const;
 
   /// @brief 当前关停阶段。
+  /// @return 调用时观察到的关停阶段。
   RuntimeState state() const;
 
   /// @brief 是否仍在接受新建端点（等价于 state()==kRunning）。
+  /// @return 实例仍在运行时返回 true，否则返回 false。
   bool OK() const;
 
   /// @brief 在本实例内创建节点。
+  /// @param[in] node_name 节点名。
+  /// @param[in] name_space 节点命名空间，默认为空。
   /// @return 失败时 code 为 kNotReady（实例已进入关停）或 kDuplicate（同实例
   ///         内已有同名节点）。不同实例可以同名。
   Result<std::unique_ptr<Node>> CreateNode(
@@ -97,6 +105,7 @@ class Runtime {
   void Shutdown();
 
   /// @brief 用给定预算关停；重复调用时取更早的截止时间，不会延长。
+  /// @param[in] budget 排空预算；非正值使用实例的默认预算。
   void Shutdown(std::chrono::milliseconds budget);
 
   /// @brief 阻塞至实例到达 kStopped。
@@ -104,6 +113,7 @@ class Runtime {
   bool WaitForStopped();
 
   /// @brief 带期限等待实例到达 kStopped。
+  /// @param[in] timeout 最多等待的时长。
   /// @return 已停止返回 true；超时返回 false。
   bool WaitForStoppedFor(std::chrono::milliseconds timeout);
 

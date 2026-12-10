@@ -9,7 +9,8 @@
 | # | 位置 | 目前可观察的行为 | 收口标准 |
 | --- | --- | --- | --- |
 | G5 | 运行时 schema 协商 | 无版本协商；两端需自行保持 protobuf 字段兼容 | 若引入协商：定义版本字段位置、缺失版本时的默认行为与不兼容时的失败码 |
-| G13 | 注册记录的持久化 | 连接归属清理已闭合：主实例按 REP 连接回收登记方断开后残留的记录（见 [contracts.md](contracts.md) §6）。剩余缺口是没有持久化/快照：全进程重启会丢失全部记录。主实例"假死"（进程存活但端口仍占）仍无法被接管——接任依赖端口独占 | 若引入持久化：定义快照落盘时机、恢复时的记录归属与陈旧判定，以及"进程已死但记录仍在"的租约语义 |
+| G13 | 注册记录的持久化与假死主实例 | 连接归属清理已闭合：主实例按 REP 连接回收登记方断开后残留的记录（见 [contracts.md](contracts.md) §6）。剩余两点：①没有持久化/快照，全进程重启丢失全部记录；②主实例"假死"（进程存活但端口仍占）无法被接管——接任依赖端口独占，[ADR-0011](../decisions/0011-registry-lease-and-false-dead-primary.md) 已决定**暂不引入租约**，用外部监督兜底 | 若要重启恢复：定义快照落盘时机、恢复时的记录归属与陈旧判定。若要接管假死：先满足 ADR-0011 的三个前置条件（可复现场景、schema 协商已闭合、能写双主防护用例），按"只读判定 → 允许抢占 → 记录级租约"的顺序推进 |
+| G15 | NNG requester 的收帧方式 | 成功路径靠**定时等待**发现响应：`Exchange` 用非阻塞 `nng_recv` 轮询，没拿到就 `cv.wait_for` 一个切片（`kPollSliceMs = 20`）再看，因此每次同步调用至少付一个切片。Windows 上定时等待的实际粒度是 ~13–28 ms（`wait_for(1ms)` 实测 13.4 ms、`wait_for(20ms)` 实测 28.2 ms），所以本机同步 RPC 的 p50 落在 30–53 ms、单客户端 qps 落在 19–36，与负载大小无关——见 [benchmarks.md](../guides/benchmarks.md) 的「延迟数字怎么读」。这不是序列化或业务处理耗时，读基线时不能当成分位上限 | 把收帧改成事件驱动：专用线程阻塞在 `nng_recv`（或 `nng_aio` 完成回调）再唤醒等待者，等待方不再轮询；发送侧同样不该用切片等 `EAGAIN` 消退。收口需给出同一台机器同矩阵的 p50 前后对照，且关停唤醒（`rpc_timing_test::shutdown_releases_inflight`）、关停刷出窗口（`contracts.md` §7 最后一帧不丢）两条用例不回归 |
 
 ## 二、设计定位与环境约束
 
@@ -31,6 +32,8 @@
 | EV2 | 同一 OFF 构建目录在不同 `CMAKE_PREFIX_PATH` 间反复重配，会让静态库归档与可执行文件来自不同轮次产物（`backend_contract_memory` 稳定 SegFault） | `verify.sh` 把 OFF 构建目录与依赖前缀绑定，换前缀即换目录；全新目录稳定通过 |
 | EV3 | `signal_shutdown_test` 只在 POSIX 构建，Windows 没有可移植的「向子进程发送 Ctrl+C」路径；Windows 由 `shutdown_test` 覆盖 API 语义 | Windows 作业跑 `shutdown_test`，Linux 作业跑 `signal_shutdown_test`，两边都不得用放宽断言代替 |
 | EV4 | Windows 头文件依赖跟踪依赖 `VSLANG=1033`：`cl.exe` 输出语言变化会让 Ninja 丢失 `/showIncludes` 前缀 | `scripts/check_header_deps.sh` 以 `ninja -t deps` 的实际记录验收；CI 的 Windows 作业构建后必跑 |
+| EV5 | `callback_contract_test` 曾在全量运行中出现进程级崩溃，未留调用栈，根因未定位 | 该用例的固定 sleep 已改为有界条件等待（回调未到达就重发，而不是再等几百毫秒）；若再出现按崩溃处理：保留 ctest 日志与 core，先排除用例自身的时序假设。**不得**用放宽断言或删除用例「修绿」 |
+| EV6 | `backend_contract_nng` 偶发 Writer 绑定失败，早期日志没有原始 NNG 错误码 | 现在 Bind 失败会把 NNG 错误与地址回读串写进 `message`；复现时先看该字段区分端口占用与后端故障。单次复测连续通过不构成已修复 |
 
 ## 维护规则
 

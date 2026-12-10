@@ -110,6 +110,52 @@ Writer 与 Service 绑定 `tcp://127.0.0.1:0`，由操作系统分配端口，�
 NNG 错误（`nng_listen` 或 `NNG_OPT_URL` 回读步骤与错误码），创建路径把它拼进
 `Result::message`；回读不可解析时先关闭监听器再返回失败，不把 `:0` 发布出去。
 
+### 6.1 通信域与发现地址
+
+上一节是数据端口；这里讲**发现端口**（控制面）。域只改变发现中心的地址，
+不改变数据端点——数据端点始终绑定回环 `:0`。
+
+`Runtime::Create(RuntimeOptions)` 与默认门面 `firefly::Init()` 走同一套解析
+（`src/core/domain.cc`）：
+
+| 输入 | 解析结果 | 说明 |
+| --- | --- | --- |
+| `domain` 空、地址空 | `tcp://127.0.0.1:37221` / `:37222` | 默认域 |
+| `domain` 空、地址显式 | 用显式地址 | 各项**独立**覆盖 |
+| `domain` 空、只设环境变量 | 用 `FIREFLY_DISCOVERY_REP_URL` / `..._PUB_URL` | 环境变量仅作用于默认域 |
+| `domain` 命名、地址空 | `37600 + 2*slot + (PUB?1:0)` | `slot = FNV1a64(name) % 400`，即 37600–38399，REP 取偶、PUB 取奇 |
+| `domain` 命名、地址成对 | 用显式地址 | 仍校验域身份与 REP/PUB 不同址 |
+| `domain` 命名、只给一个地址 | `kInvalidConfig` | 会让两个域共用另一半通道，直接拒绝 |
+
+所以优先级是 **显式地址 > 命名域派生 > 默认域默认值**。环境变量只参与第二、
+三行；显式 `Runtime` 实例不读环境变量。
+
+约束与失败点：
+
+- 域名 1–64 个可打印 ASCII（`0x21`–`0x7e`，不含空格），否则 `kInvalidConfig`。
+  域是隔离标识，**不是安全边界**：同机任何进程都能加入同名域。
+- 默认域与命名域的 REP、PUB 都不得同址。
+- 默认门面与显式实例可以并存，各自关停互不影响；要隔离就换域名（见
+  [runtime.h](../../include/firefly/runtime.h)）。
+- **端口冲突的报错不在 `Runtime::Create`**：`IRegistry::Start()` 是懒启动，
+  首次 `Register`/`Watch`/`Has` 才真正占端口。因此两个域映射到同一对端口时，
+  失败出现在第一个端点创建处，`code` 为 `kInvalidConfig` 并带归属域名。
+  看到 `kTransport` 且伴随绑不上端口，先确认是不是冲突被折叠成了传输错误。
+
+同机多域的最小用法：
+
+```cpp
+firefly::RuntimeOptions opts;
+opts.domain = "team-a";                     // 空串 = 默认域
+auto rt = firefly::Runtime::Create(opts);   // 想指定端口就同时给 rep/pub
+auto node = rt.value->CreateNode("worker"); // Result 上取 value，再取成员
+// ... 在本实例内建端点、收发 ...
+rt.value->Shutdown();                       // 只关这个实例
+```
+
+域声明行的线格式见 [wire-protocol.md](../architecture/wire-protocol.md)，实例
+状态与关停语义见 [contracts.md](../architecture/contracts.md)。
+
 ## 7. 测试分组
 
 | 分组 | 何时构建 | 内容 |

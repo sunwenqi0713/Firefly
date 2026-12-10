@@ -107,7 +107,20 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 的 `find_package` 消费）。消费者工程自身断言 `INTERFACE_COMPILE_FEATURES` 含
 `cxx_std_17`，`BUILD_TESTING=OFF` 时断言 CMakeCache 无 `PROTOC_EXE` 且注册测试数为 0。
 
-## 8. 新增测试的规则
+## 8. sanitizer 与基线作业
+
+| 作业 | 内容 | 是否阻断 |
+| --- | --- | --- |
+| `windows-msvc` / `linux-vcpkg` / `linux-system` | ON 与 OFF 两套构建 + 全量 CTest + 安装门禁 | 阻断 |
+| `linux-sanitizers` | ASan + UBSan，内存后端全量 | `continue-on-error`（基线采集） |
+| `linux-tsan` | TSan，内存后端 + 回调/并发/关停子集（`callback|concurrency|shutdown|duplicate|clear_wait|creation_failure|write_status|request_cancel`） | `continue-on-error`（基线采集） |
+| `bench-baseline` | Release + 三轮矩阵（含跨进程），产物上传 | 手动触发，不阻断 |
+
+两条 sanitizer 作业都只是**采集**：抑制项必须由本项目的复现与依赖版本证明，不接受"为了绿而 suppress"。TSan 的用例范围刻意收窄——NNG 的线程模型由 ASan 与跨进程用例覆盖，把它拉进 TSan 首错会淹没在依赖噪音里。
+
+基线作业只跑结构 smoke 与固定矩阵，不设吞吐/延迟阈值；口径见 [benchmarks.md](benchmarks.md)。
+
+## 9. 新增测试的规则
 
 | 场景 | 放哪 | 必须 |
 | --- | --- | --- |
@@ -121,7 +134,7 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 
 命名与断言原则：用例名描述**可观察行为**（`service_release_stops_old_client`），不描述实现；不用 `sleep` 等待，改用 future/条件变量控制时序（`backend_contract_test` 的 deadline 用例是参考写法）。
 
-## 9. 排障
+## 10. 排障
 
 | 现象 | 先查 |
 | --- | --- |
@@ -130,6 +143,8 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 | 全新构建目录一配置就失败：`Could not find PROTOC_EXE` | 关掉 NNG 不等于关掉 Protobuf；新目录必须显式给依赖来源（vcpkg toolchain 或 `CMAKE_PREFIX_PATH`） |
 | 契约用例在 OFF 构建下 SegFault | 是否在同一构建目录切换过 `CMAKE_PREFIX_PATH`（EV2），换全新目录 |
 | 跨进程用例偶发缺 `*_OK` | 是否 `-j6` 高负载（EV1）；单跑 `-R '^cross_'` 复现 |
+| 回调用例偶发失败且日志显示回调没进入 | 单次 `Write` 可能落在订阅握手之前被丢弃（EV5 相关）；用「观察到达再退出」的重发，不要加 sleep |
+| TSan 报竞态 | 先看是否本项目的无锁计数/回调派发，再看依赖；确认后登记 known-gaps，不 suppress |
 | 发现相关用例串扰 | 是否漏了 `RESOURCE_LOCK firefly_registry_port` |
 | 公共头泄漏后端符号 | `python tools/check_no_leak.py` |
 | 改了项目头但对象没重编译 | `bash scripts/check_header_deps.sh <build>`；确认 `VSLANG=1033` 且构建在 MSVC 环境中 |

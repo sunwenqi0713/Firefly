@@ -85,7 +85,7 @@ sequenceDiagram
 | `kMessageTooLarge` | 序列化后负载超过上限（`kMaxPayloadBytes`），消息未发送 |
 | `kTransportError` | Writer 未初始化或已关停，或底层传输失败 |
 
-**尺寸上限。** Pub/Sub 与 RPC 共用同一条应用层上限：**序列化后的 protobuf 负载**不得超过 `kMaxPayloadBytes`（默认 8 MiB），0 字节（全默认消息）合法。口径不含 Firefly 自己的协议头——Pub/Sub 没有帧头，RPC 响应帧多 8 字节 `FFRP` 头，因此 RPC 方向的传输层接收上限是「负载上限 + 8」。判定发生在两个后端共用的应用层，后端切换不改变契约：超限的 `Write` 返回 `kMessageTooLarge` 且不进入传输层；超限的请求不占用请求队列槽位，服务端执行次数为 0；超限的响应由服务端改回一条不带负载的 `kMessageTooLarge` 帧，调用方立即拿到确定原因。接收侧另有守卫：超过上限的帧不交给回调、不进 Observe 队列，计入 `EndpointStats::oversize`。NNG 后端还会在**分配之前**用传输层硬上限（`NNG_OPT_RECVMAXSZ`）丢弃超额帧，这类帧在本进程不可见，因此不计入统计。取固定值而非按端点配置的理由见 [ADR-0009](../decisions/0009-payload-size-limit.md)。
+**尺寸上限。** Pub/Sub 与 RPC 共用同一条应用层上限：**序列化后的 protobuf 负载**不得超过 `kMaxPayloadBytes`（默认 8 MiB），0 字节（全默认消息）合法。口径不含 Firefly 自己的协议头——Pub/Sub 没有帧头，RPC 响应帧多 8 字节 `FFRP` 头，因此 RPC 方向的传输层接收上限是「负载上限 + 8」。判定发生在两个后端共用的应用层，后端切换不改变契约：超限的 `Write` 返回 `kMessageTooLarge` 且不进入传输层；超限的请求不占用请求队列槽位，服务端执行次数为 0；超限的响应由服务端改回一条不带负载的 `kMessageTooLarge` 帧，调用方立即拿到确定原因。接收侧另有守卫：超过上限的帧不交给回调、不进 Observe 队列，计入 `EndpointStats::oversize`。NNG 后端还会在**分配之前**用传输层硬上限（`NNG_OPT_RECVMAXSZ`）丢弃超额帧；订阅端、RPC 请求端与 RPC 响应端三条接收路径都设了这个上限，这类帧在本进程不可见，因此不计入统计。对 RPC 调用方而言，对端在传输层丢掉一条超限响应的表现是**传输失败**，而不是 `kMessageTooLarge`——后者只由 Firefly 服务端的应用层尺寸检查产生，两者不得混为一谈。取固定值而非按端点配置的理由见 [ADR-0009](../decisions/0009-payload-size-limit.md)。
 
 **顺序。** 同一 Writer 的多次 `Write` 按调用顺序进入本地队列；跨 Writer、跨进程、跨订阅者的到达顺序不作保证。需要顺序时由业务在消息体携带序号并在接收端重排。
 
@@ -158,7 +158,7 @@ stateDiagram-v2
 - **已经写出的最后一帧不许被关停吞掉。** NNG 关闭 socket 会取消该 pipe 上挂起的读，内核于是以 RST 而非 FIN 中止连接，对端尚未取走的已收数据被一并丢弃——调用方看到的是传输错误而不是业务结果。应答端因此在关停前给最近一次应答留一个**有限的刷出窗口**（对端在自己的轮询粒度内就会把帧取进用户态），并按「最近一次应答的时刻」计算剩余窗口，空闲已久的关停不付这份代价。
 - 所有后端错误**必须收口**到 `TransferStatus`（`kOk/kTimeout/kClosed/kWouldBlock/kIoError/kInvalidArgument`）。后端专有错误码（如 `NNG_EAGAIN`）不得跨过适配器边界。
 - 载荷是**字节串**：Pub/Sub 为序列化后的 protobuf，RPC 为 `FFRP` 帧。适配器不解析业务内容，也不解析响应帧里的业务 `ErrorCode`。
-- 接收方向有**分配之前的硬上限**：订阅端与响应端的接收 socket 在建立任何 listener/dialer 之前设置 `NNG_OPT_RECVMAXSZ`（订阅端为负载上限，RPC 端为负载上限 + 帧头），设置后立即回读校验，不一致或设置失败都让**建端失败**，不得静默降级为"不限"。这样对端声称要发一个巨大消息时不会被本进程分配；被丢弃的帧在接收侧不可观测，因此不计入 `EndpointStats::oversize`。
+- 接收方向有**分配之前的硬上限**：订阅端、RPC 请求端与 RPC 响应端三条接收路径，都在建立任何 listener/dialer 之前设置 `NNG_OPT_RECVMAXSZ`（订阅端为负载上限，RPC 两端为负载上限 + 帧头），设置后立即回读校验，不一致或设置失败都让**建端失败**，不得静默降级为"不限"。这样对端声称要发一个巨大消息时不会被本进程分配；被丢弃的帧在接收侧不可观测，因此不计入 `EndpointStats::oversize`。
 - `Bind` 由后端选择本地监听地址：NNG 绑定 `tcp://127.0.0.1:0`，回读监听器的实际端口，再以 `tcp://127.0.0.1:PORT` 写回。回读不可解析时**先关闭监听器**再失败，不得把 `:0` 或未解析串交给发现层。地址格式仍是「不透明串」，发布/查询/拨号契约不变。
 - `Bind` 失败时通过 `error` 出参给出具体后端错误（含传输错误码），Core 把它拼进 `Result::message`；成功时不得改写 `error`。
 
@@ -224,6 +224,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | RPC 请求超限本地拒绝（服务端 0 次）；响应超限改回错误帧，调用方拿到 `kMessageTooLarge` | `message_size_test`（`rpc_request_over_limit`、`rpc_response_over_limit`） |
 | 接收侧守卫：超限帧不交付、不计入 `recv`，只计入 `oversize`，端点仍可用 | `fake_transport_test`（直接向总线注入超限帧） |
 | NNG 在分配之前丢弃超额帧：Core 守卫看不到它，且连续超限后链路可恢复 | `receive_limit_test`（真实 NNG 原始 PUB 注入超限帧） |
+| RPC 两条接收路径同样在传输层丢弃超额帧：服务端不进入 handler 且 `oversize` 不涨；客户端拿到传输失败而非 `kMessageTooLarge`；两侧随后都仍能正常收发 | `receive_limit_test`（原始 REQ 直推超限请求、原始 REP 回超限响应） |
 | 历史缓存覆盖的精确计数：`evicted` 每次挤出加 1，`history_capacity` 等于生效 depth | `stats_test`、`registry_contract_test::stats_counters` |
 | 注册中心计数：注册/注销/查询结局/派发次数可观测，`Clear()` 后归零 | `registry_contract_test::stats_counters`（ON/OFF 双后端） |
 | 公开 target 自带 `cxx_std_17`，Protobuf 按 CONFIG → MODULE 回退，安装后 `find_package` 与 `add_subdirectory` 都能消费 | `scripts/check_install.sh` + `tests/downstream`（构建门禁，非 CTest） |
