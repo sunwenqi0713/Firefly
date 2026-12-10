@@ -23,7 +23,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 VCPKG_ROOT="${VCPKG_ROOT:-D:/vcpkg}"
-VCPKG_TRIPLET="${VCPKG_TRIPLET:-x64-windows}"
+# triplet 不在这里写死：Linux CI 只导出了 VCPKG_ROOT，写死 x64-windows 会让
+# vcpkg_installed/<triplet> 指向不存在的目录，消费侧 find_package 随即找不到
+# protobuf / nng。留空，下面从 ON 构建目录的缓存推导。
+VCPKG_TRIPLET="${VCPKG_TRIPLET:-}"
 JOBS="${JOBS:-6}"
 WORK="${FIREFLY_GATE_DIR:-$ROOT/build-gate}"
 ON_BUILD="$ROOT/build"
@@ -60,6 +63,14 @@ fi
 ON_BUILD="$(abs_dir "$ON_BUILD")"
 DEPS="$(abs_dir "$DEPS")"
 if [ -n "$OFF_BUILD" ]; then OFF_BUILD="$(abs_dir "$OFF_BUILD")"; fi
+
+# 以实际构建目录为准取 triplet：这是唯一能跨 Windows / Linux 都对的口径。
+# 缓存里没有该条目时（非 vcpkg 构建）才退回平台默认值。
+if [ -z "$VCPKG_TRIPLET" ] && [ -f "$ON_BUILD/CMakeCache.txt" ]; then
+  VCPKG_TRIPLET="$(sed -n 's/^VCPKG_TARGET_TRIPLET:[A-Z]*=//p' \
+    "$ON_BUILD/CMakeCache.txt" | head -1)"
+fi
+VCPKG_TRIPLET="${VCPKG_TRIPLET:-x64-windows}"
 
 command -v cmake >/dev/null 2>&1 || die "找不到 cmake"
 # 消费者工程同样用 Ninja；verify.sh 的调用方可能只把 ninja 放在 vcpkg 下载目录。

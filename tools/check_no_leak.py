@@ -22,6 +22,11 @@ FORBIDDEN = re.compile(r'^(core|backends)/|_impl\.h$|^nng/')
 
 
 def main() -> int:
+    # Windows CI 的 stdout 默认是 cp1252，打印下面这些中文会 UnicodeEncodeError，
+    # 于是检查本身"失败"在编码上，真实结论看不到。显式切 UTF-8。
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else '.').resolve()
     public_root = root / 'include' / 'firefly'
     if not public_root.is_dir():

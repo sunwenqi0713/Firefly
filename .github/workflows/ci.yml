@@ -3,6 +3,14 @@ name: ci
 # 构建、安装与运行门禁（第一批 1.4）。
 # 三个平台作业共用同一套 CMake 入口；失败时保留 CTest 日志与跨进程输出。
 # sanitizer 作业目前只做基线采集（continue-on-error），稳定后再纳入阻断。
+#
+# 超时口径：ctest 的 TIMEOUT property 优先于命令行 --timeout，所以下面统一加
+# --timeout 只影响未设 property 的用例（9 个跨进程用例仍是 TIMEOUT 180）。
+# 主作业 120s：本地实测最慢的非跨进程用例 8s、跨进程 15s，留 8 倍以上余量；
+# 原先的 300s 会让每个卡死用例白等 5 分钟，一轮下来拖掉 20 分钟才看到清单。
+# sanitizer 用 600s，因为 ASan/TSan 本身慢数倍，压太紧会把「跑得慢」误报成失败。
+# 作业级 timeout-minutes 另设，因为用例超时管不住构建阶段挂死，只有作业上限
+# 能把默认 6 小时降下来。
 
 on:
   push:
@@ -17,10 +25,15 @@ jobs:
   windows-msvc:
     name: Windows / MSVC + vcpkg
     runs-on: windows-2022
+    # 含两次完整构建（ON + OFF 独立目录）与两轮测试；60 分钟留出冷缓存余量。
+    timeout-minutes: 60
     env:
       VCPKG_ROOT: C:\vcpkg
       VCPKG_TRIPLET: x64-windows
       VSLANG: "1033"
+      # runner 的 Python 默认 stdout 是 cp1252，脚本打印中文会 UnicodeEncodeError，
+      # 把「检查失败」和「编码失败」混成同一个红。统一成 UTF-8。
+      PYTHONIOENCODING: utf-8
     steps:
       - name: 检出
         uses: actions/checkout@v4
@@ -81,7 +94,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-windows.log
+          ctest --test-dir build --output-on-failure -j 4 --timeout 120 2>&1 | tee ctest-windows.log
 
       - name: 网络后端 OFF（内存）配置 + 测试
         shell: bash
@@ -109,7 +122,7 @@ jobs:
             grep -aE -m5 -- '(-lnng([^A-Za-z0-9_]|$)|nng\.lib|libnng\.)' build-no-nng/build.ninja
             exit 1
           fi
-          ctest --test-dir build-no-nng --output-on-failure
+          ctest --test-dir build-no-nng --output-on-failure --timeout 120
 
       - name: 安装与下游消费门禁
         shell: bash
@@ -136,6 +149,8 @@ jobs:
   linux-vcpkg:
     name: Linux / vcpkg
     runs-on: ubuntu-24.04
+    # 引导 vcpkg（每次全新 clone + 编译 protobuf）是这里最慢的一段。
+    timeout-minutes: 60
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
     steps:
@@ -150,6 +165,15 @@ jobs:
           git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 
+      - name: 缓存 vcpkg 依赖归档
+        # 没有这层缓存时每次从源码重编 protobuf + abseil（实测 9.8 分钟），
+        # 配置阶段就吃掉 612 秒，是 60 分钟作业上限的主要风险来源。
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: ${{ runner.os }}-vcpkg-archives-${{ hashFiles('vcpkg.json') }}
+          restore-keys: ${{ runner.os }}-vcpkg-archives-
+
       - name: 配置 + 构建（NNG 后端）
         run: |
           cmake -S . -B build -G Ninja \
@@ -160,7 +184,7 @@ jobs:
       - name: 全量测试
         run: |
           set -o pipefail
-          ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-linux.log
+          ctest --test-dir build --output-on-failure -j 4 --timeout 120 2>&1 | tee ctest-linux.log
 
       - name: 网络后端 OFF（内存）
         run: |
@@ -183,7 +207,7 @@ jobs:
             grep -aE -m5 -- '(-lnng([^A-Za-z0-9_]|$)|nng\.lib|libnng\.)' build-no-nng/build.ninja
             exit 1
           fi
-          ctest --test-dir build-no-nng --output-on-failure 2>&1 | tee ctest-off.log
+          ctest --test-dir build-no-nng --output-on-failure --timeout 120 2>&1 | tee ctest-off.log
 
       - name: 安装与下游消费门禁
         run: bash scripts/check_install.sh --on-build build --skip-off
@@ -209,6 +233,8 @@ jobs:
     # 系统 NNG 包，不依赖 vcpkg。
     name: Linux / 系统包（libprotobuf-dev + libnng-dev）
     runs-on: ubuntu-24.04
+    # 依赖来自 apt，无 vcpkg 引导，比 linux-vcpkg 快。
+    timeout-minutes: 40
     steps:
       - name: 检出
         uses: actions/checkout@v4
@@ -227,7 +253,7 @@ jobs:
             2>&1 | tee configure-system.log
           grep -E "NNG backend ENABLED" configure-system.log
           cmake --build build --parallel 4
-          ctest --test-dir build --output-on-failure -j 4 2>&1 | tee ctest-system.log
+          ctest --test-dir build --output-on-failure -j 4 --timeout 120 2>&1 | tee ctest-system.log
 
       - name: 安装与下游消费门禁
         run: bash scripts/check_install.sh --on-build build --skip-off 2>&1 | tee install-gate.log
@@ -252,8 +278,13 @@ jobs:
     name: Linux / ASan + UBSan（基线）
     runs-on: ubuntu-24.04
     continue-on-error: true
+    timeout-minutes: 60
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      # 只隔离「越界/UB」：LeakSanitizer 在退出时会把依赖的全局单例报成泄漏，
+      # 混进来会让真实的越界报告淹没在噪声里；泄漏单独一轮再定 suppression。
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=0:abort_on_error=0:print_stacktrace=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=0
     steps:
       - name: 检出
         uses: actions/checkout@v4
@@ -266,7 +297,15 @@ jobs:
           git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 
-      - name: 配置 + 构建 + 测试（ASan + UBSan）
+      - name: 缓存 vcpkg 依赖归档
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: ${{ runner.os }}-vcpkg-archives-${{ hashFiles('vcpkg.json') }}
+          restore-keys: ${{ runner.os }}-vcpkg-archives-
+
+      - name: 配置 + 构建（ASan + UBSan）
+        # 构建与测试分成两步：合并成一步时失败无法区分「编不过」还是「用例红」。
         run: |
           set -o pipefail
           cmake -S . -B build-asan -G Ninja \
@@ -277,8 +316,12 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" 2>&1 | tee configure-asan.log
-          cmake --build build-asan --parallel 4
-          ctest --test-dir build-asan --output-on-failure -j 2 2>&1 | tee ctest-asan.log
+          cmake --build build-asan --parallel 4 2>&1 | tee build-asan.log
+
+      - name: 全量测试（ASan + UBSan）
+        run: |
+          set -o pipefail
+          ctest --test-dir build-asan --output-on-failure -j 2 --timeout 600 2>&1 | tee ctest-asan.log
 
       - name: 上传日志
         if: always()
@@ -287,5 +330,67 @@ jobs:
           name: logs-linux-asan
           path: |
             configure-asan.log
+            build-asan.log
             ctest-asan.log
+          if-no-files-found: ignore
+
+  linux-tsan:
+    # TSan 基线：先记录现有数据竞争告警，稳定后再决定是否纳入阻断。
+    # 只跑内存后端 + 回调/并发/关停子集，NNG 的线程模型由 ASan 作业与
+    # 跨进程用例覆盖，混进来只会让首错淹没在依赖噪音里。
+    name: Linux / TSan（基线）
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      # 基线采集要「一次拿全清单」，所以不因首错中断；告警本身仍让用例非零退出，
+      # 由 continue-on-error 兜住，不至于让作业变绿而看不见。
+      TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装构建工具
+        run: sudo apt-get update -qq && sudo apt-get install -y cmake ninja-build g++ python3
+
+      - name: 引导 vcpkg
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: 缓存 vcpkg 依赖归档
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: ${{ runner.os }}-vcpkg-archives-${{ hashFiles('vcpkg.json') }}
+          restore-keys: ${{ runner.os }}-vcpkg-archives-
+
+      - name: 配置 + 构建（TSan，内存后端）
+        run: |
+          set -o pipefail
+          cmake -S . -B build-tsan -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DFIREFLY_WITH_NNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -O1" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" 2>&1 | tee configure-tsan.log
+          cmake --build build-tsan --parallel 4 2>&1 | tee build-tsan.log
+
+      - name: 小范围用例（回调/并发/关停）
+        run: |
+          set -o pipefail
+          ctest --test-dir build-tsan --output-on-failure -j 1 --timeout 600 \
+            -R "callback|concurrency|shutdown|duplicate|clear_wait|creation_failure|write_status|request_cancel" \
+            2>&1 | tee ctest-tsan.log
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-linux-tsan
+          path: |
+            configure-tsan.log
+            build-tsan.log
+            ctest-tsan.log
           if-no-files-found: ignore
