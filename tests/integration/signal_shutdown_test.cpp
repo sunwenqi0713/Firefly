@@ -211,7 +211,7 @@ int ChildBudget() {
   auto client =
       node.value->CreateClient<CalcRequest, CalcResponse>("budget_service");
   if (!client) return 34;
-  if (!client->WaitForService(3s)) return 35;
+  if (!client.value->WaitForService(3s)) return 35;
 
   // 请求必须在信号到达前真的进了 handler，否则「关停很快返回」可能只是
   // 因为没有在途回调可排空——这条断言是下面预算断言的前提。

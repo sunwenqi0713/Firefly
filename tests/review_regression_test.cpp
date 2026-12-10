@@ -129,11 +129,17 @@ static int TestDeleteReaderNoDeadlock() {
         return firefly::CallbackResult::kOk;
       }).value;
   auto writer = node->CreateWriter<Chatter>("rv_dl_ch").value;
-  // 触发一条消息使回调进入
-  writer->Write(MakeMsg(1));
-  // 等回调进入
-  for (int i = 0; i < 200 && !entered.load(); ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  // 触发一条消息使回调进入。单次 Write 不保证送达：PUB 端在订阅握手完成之前
+  // 没有匹配的 pipe，这一帧会被静默丢弃，此后等多久都不会出现（高负载下
+  // 「建 reader → 立刻 write」正好落在这个窗口里）。因此以「回调真的进入」
+  // 为条件重发，而不是写一次再多等几百毫秒。
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  int seq = 0;
+  while (!entered.load() && std::chrono::steady_clock::now() < deadline) {
+    writer->Write(MakeMsg(++seq));
+    for (int i = 0; i < 10 && !entered.load(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
   }
   if (int e = Check(entered.load(), 60)) return e;
 
