@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""3.1 参数扫描 + 汇总：对 bench_pubsub 跑一组固定场景，落原始 JSON 与汇总表。
+"""Pub/Sub 参数扫描 + 汇总：单订阅者曲线 + 多订阅者/慢订阅者对照。
 
 用法：
   bench_matrix.py <exe> <out-dir> [--quick]
@@ -22,24 +22,33 @@ import sys
 SIZES = (64, 1024, 65536)
 RATES = (1000, 10000, 0)  # 0 = 不限速
 
+# (subscribers, slow) —— 多订阅者与慢订阅者只跑一组固定负载，避免矩阵爆炸。
+FANOUT = ((2, 0), (4, 0), (4, 2))
 
-def run_once(exe, out_dir, size, rate, duration, warmup):
+
+def run_once(exe, out_dir, size, rate, subscribers, slow, duration, warmup):
     args = [
         exe,
         "--rate", str(rate),
         "--size", str(size),
         "--duration", str(duration),
         "--warmup", str(warmup),
-        "--subscribers", "1",
+        "--subscribers", str(subscribers),
+        "--slow", str(slow),
     ]
     proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=300)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr.decode("utf-8", errors="replace"))
-        raise SystemExit("bench failed: {} (size={}, rate={})".format(
-            proc.returncode, size, rate))
+        raise SystemExit("bench failed: {} (size={}, rate={}, subs={})".format(
+            proc.returncode, size, rate, subscribers))
     doc = json.loads(proc.stdout.decode("utf-8", errors="replace"))
-    name = "pubsub_size{}_rate{}".format(size, rate if rate else "max")
+    rate_label = rate if rate else "max"
+    if subscribers == 1 and slow == 0:
+        name = "pubsub_size{}_rate{}".format(size, rate_label)
+    else:
+        name = "pubsub_size{}_rate{}_subs{}_slow{}".format(
+            size, rate_label, subscribers, slow)
     path = out_dir / "raw" / (name + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -47,9 +56,13 @@ def run_once(exe, out_dir, size, rate, duration, warmup):
 
 
 def flatten(name, doc):
-    sub = doc["subscribers"][0]
+    subs = doc["subscribers"]
     result = doc["result"]
     env = doc["env"]
+    params = doc["params"]
+    received = sum(s["received"] for s in subs)
+    expected = sum(s["expected"] for s in subs)
+    lost = sum(s["lost"] for s in subs)
     return {
         "scenario": name,
         "backend": env["backend"],
@@ -58,16 +71,19 @@ def flatten(name, doc):
         "os": env["os"],
         "cpu": env["cpu"],
         "cores": env["cores"],
-        "size": doc["params"]["size"],
-        "rate": doc["params"]["rate"],
+        "size": params["size"],
+        "rate": params["rate"],
+        "subscribers": params["subscribers"],
+        "slow": params["slow_subscribers"],
         "duration_s": result["window_s"],
         "sent": result["sent"],
         "accepted": result["accepted"],
-        "received": sub["received"],
-        "lost": sub["lost"],
-        "drop_rate": sub["drop_rate"],
+        "received": received,
+        "expected": expected,
+        "lost": lost,
+        "drop_rate": (lost / expected) if expected else 0.0,
         "publish_rate": result["publish_rate"],
-        "throughput": result["effective_throughput"],
+        "throughput": (received / result["window_s"]) if result["window_s"] else 0.0,
         "cpu_s": doc["resources"]["after"]["cpu_s"],
         "rss_bytes": doc["resources"]["after"]["rss_bytes"],
         "threads": doc["resources"]["after"]["threads"],
@@ -83,9 +99,9 @@ def write_csv(path, rows):
 
 
 def write_markdown(path, rows):
-    columns = ["scenario", "sent", "received", "lost", "drop_rate",
-               "publish_rate", "throughput", "cpu_s", "rss_bytes", "threads",
-               "handles"]
+    columns = ["scenario", "subscribers", "slow", "sent", "received", "lost",
+               "drop_rate", "publish_rate", "throughput", "cpu_s", "rss_bytes",
+               "threads", "handles"]
     lines = ["| " + " | ".join(columns) + " |",
              "| " + " | ".join("---" for _ in columns) + " |"]
     for row in rows:
@@ -120,16 +136,20 @@ def main() -> int:
     warmup = 0.2 if quick else 1.0
     out.mkdir(parents=True, exist_ok=True)
 
+    scenarios = [(size, rate, 1, 0) for size in SIZES for rate in RATES]
+    for subscribers, slow in FANOUT:
+        scenarios.append((1024, 0, subscribers, slow))
+
     rows = []
-    for size in SIZES:
-        for rate in RATES:
-            name, doc = run_once(exe, out, size, rate, duration, warmup)
-            row = flatten(name, doc)
-            rows.append(row)
-            print("{:<28} send={:>8} recv={:>8} drop={:.3f} "
-                  "throughput={:>10.1f}".format(
-                      name, row["sent"], row["received"], row["drop_rate"],
-                      row["throughput"]))
+    for size, rate, subscribers, slow in scenarios:
+        name, doc = run_once(exe, out, size, rate, subscribers, slow,
+                             duration, warmup)
+        row = flatten(name, doc)
+        rows.append(row)
+        print("{:<40} send={:>8} recv={:>8} drop={:.3f} "
+              "throughput={:>10.1f}".format(
+                  name, row["sent"], row["received"], row["drop_rate"],
+                  row["throughput"]))
 
     write_csv(out / "summary.csv", rows)
     write_markdown(out / "summary.md", rows)

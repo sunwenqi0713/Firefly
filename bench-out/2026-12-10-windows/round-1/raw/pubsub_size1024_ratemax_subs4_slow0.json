@@ -1,0 +1,100 @@
+{
+  "tool": "bench_pubsub",
+  "schema": 1,
+  "env": {
+    "backend": "nng",
+    "build_type": "Release",
+    "compiler": "MSVC 194435209",
+    "os": "Windows 10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "cores": 16,
+    "commit": "816ad68",
+    "firefly_version": "0.1.0",
+    "protobuf_version": "6.33.4",
+    "nng_version": "1.11.0"
+  },
+  "params": {
+    "mode": "inproc",
+    "rate": 0,
+    "size": 1024,
+    "duration_s": 5,
+    "warmup_s": 1,
+    "subscribers": 4,
+    "slow_subscribers": 0,
+    "latency_enabled": false,
+    "channel": "bench/pubsub"
+  },
+  "subscribers": [
+    {
+      "index": 0,
+      "slow": false,
+      "received": 26058,
+      "first_seq": 22797,
+      "last_seq": 117123,
+      "expected": 94327,
+      "lost": 68269,
+      "drop_rate": 0.723748
+    },
+    {
+      "index": 1,
+      "slow": false,
+      "received": 25933,
+      "first_seq": 23034,
+      "last_seq": 117123,
+      "expected": 94090,
+      "lost": 68157,
+      "drop_rate": 0.724381
+    },
+    {
+      "index": 2,
+      "slow": false,
+      "received": 26069,
+      "first_seq": 22798,
+      "last_seq": 117123,
+      "expected": 94326,
+      "lost": 68257,
+      "drop_rate": 0.723629
+    },
+    {
+      "index": 3,
+      "slow": false,
+      "received": 25750,
+      "first_seq": 23034,
+      "last_seq": 117123,
+      "expected": 94090,
+      "lost": 68340,
+      "drop_rate": 0.726326
+    }
+  ],
+  "result": {
+    "sent": 94438,
+    "accepted": 94438,
+    "window_s": 5.00006,
+    "publish_rate": 18887.4,
+    "received_total": 103810,
+    "expected_total": 376833,
+    "lost_total": 273023,
+    "effective_throughput": 20761.7,
+    "effective_drop_rate": 0.72452
+  },
+  "resources": {
+    "before": {
+      "cpu_s": 2.5625,
+      "rss_bytes": 12591104,
+      "threads": 44,
+      "handles": 208,
+      "valid": true
+    },
+    "after": {
+      "cpu_s": 13.7969,
+      "rss_bytes": 12615680,
+      "threads": 44,
+      "handles": 208,
+      "valid": true
+    }
+  },
+  "notes": [
+    "delivery is best-effort; loss is expected above the transport's capacity"
+  ]
+}

@@ -41,6 +41,7 @@ using firefly::bench::SteadyNowNs;
 
 struct Options {
   std::string mode = "inproc";
+  std::string role = "all";  // cross 模式下为 pub / sub
   int rate = 0;              // 条/秒；0 = 不限速
   int size = 64;             // payload 字节数
   double duration = 5.0;     // 采样窗口（秒）
@@ -55,8 +56,8 @@ struct Options {
 void PrintUsage() {
   std::fprintf(stderr,
                "usage: firefly_bench_pubsub [options]\n"
-
-               "  --mode inproc          only in-process mode is implemented\n"
+               "  --mode inproc|cross    cross 需要另一进程配合（--role pub|sub）\n"
+               "  --role pub|sub         cross 模式下的本进程角色\n"
                "  --rate N               messages per second, 0 = unthrottled\n"
                "  --size N               payload bytes (default 64)\n"
                "  --duration SEC         sampling window (default 5)\n"
@@ -85,6 +86,10 @@ bool ParseArgs(int argc, char** argv, Options* opt) {
       const char* v = next("--mode");
       if (v == nullptr) return false;
       opt->mode = v;
+    } else if (arg == "--role") {
+      const char* v = next("--role");
+      if (v == nullptr) return false;
+      opt->role = v;
     } else if (arg == "--rate") {
       const char* v = next("--rate");
       if (v == nullptr) return false;
@@ -249,14 +254,244 @@ std::string BuildJson(const Options& opt, const BenchEnv& env,
   return out.str();
 }
 
+// ---------------- 跨进程模式 ----------------
+// 两个进程通过发现中心互相看见：订阅端先起、打印就绪，发布端再起。
+// 窗口起点用一条 seq==0 的标记帧对齐：发布端预热结束后连发若干标记，
+// 订阅端收到第一条标记后清零计数并开始自己的窗口。标记允许重复（首发可能
+// 落在订阅握手完成之前被丢弃），重复标记只清零计数、不重新计时。
+constexpr char kSubReady[] = "BENCH_SUB_READY";
+constexpr char kPubReady[] = "BENCH_PUB_READY";
+
+struct CrossSignal {
+  std::atomic<bool> started{false};
+};
+
+int RunCrossSub(const Options& opt) {
+  if (!firefly::Init("firefly_bench_pubsub_sub")) {
+    std::fprintf(stderr, "firefly::Init failed\n");
+    return 3;
+  }
+  auto signal = std::make_shared<CrossSignal>();
+  std::vector<std::shared_ptr<SubStats>> subs;
+  std::vector<std::shared_ptr<firefly::Reader<BenchMessage>>> readers;
+  std::vector<std::unique_ptr<firefly::Node>> nodes;
+  for (int i = 0; i < opt.subscribers; ++i) {
+    auto stats = std::make_shared<SubStats>();
+    stats->slow.store(i < opt.slow);
+    auto node = firefly::CreateNode("cross_sub_" + std::to_string(i));
+    if (!node) {
+      std::fprintf(stderr, "CreateNode(cross_sub_%d) failed\n", i);
+      return 4;
+    }
+    auto reader = node.value->CreateReader<BenchMessage>(
+        opt.channel,
+        [stats, signal](const firefly::MessageContext&,
+                        const std::shared_ptr<const BenchMessage>& msg) {
+          const std::uint64_t seq = msg->seq();
+          if (seq == 0) {
+            signal->started.store(true, std::memory_order_release);
+            return firefly::CallbackResult::kOk;
+          }
+          if (stats->first_seq == 0) stats->first_seq = seq;
+          stats->last_seq = seq;
+          if (stats->latency_enabled) {
+            const double us =
+                static_cast<double>(SteadyNowNs() - msg->sent_ns()) / 1000.0;
+            std::lock_guard<std::mutex> lock(stats->latency_mutex);
+            stats->latency_us.push_back(us);
+          }
+          if (stats->slow.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(500us);
+          }
+          stats->received.fetch_add(1, std::memory_order_release);
+          return firefly::CallbackResult::kOk;
+        });
+    if (!reader) {
+      std::fprintf(stderr, "CreateReader(%s) failed\n", opt.channel.c_str());
+      return 4;
+    }
+    subs.push_back(stats);
+    readers.push_back(reader.value);
+    nodes.push_back(std::move(node.value));
+  }
+
+  // 先告诉驱动可以启动发布端；此刻订阅已注册，发布端的 GetWriter 能看到。
+  std::fprintf(stderr, "%s\n", kSubReady);
+  std::fflush(stderr);
+
+  const auto start_deadline = std::chrono::steady_clock::now() + 15s;
+  while (!signal->started.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < start_deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  if (!signal->started.load(std::memory_order_acquire)) {
+    std::fprintf(stderr, "no marker frame within 15s\n");
+    return 6;
+  }
+  // 标记可能连发多条：等它们与预热帧落定后再清零，避免把预热算进窗口。
+  std::this_thread::sleep_for(100ms);
+  for (const auto& s : subs) {
+    s->received.store(0, std::memory_order_relaxed);
+    s->first_seq = 0;
+    s->last_seq = 0;
+    if (opt.latency) {
+      std::lock_guard<std::mutex> lock(s->latency_mutex);
+      s->latency_us.clear();
+    }
+  }
+
+  const ResourceSample before = SampleResources();
+  const auto window_start = std::chrono::steady_clock::now();
+  std::this_thread::sleep_for(
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::duration<double>(opt.duration)));
+  const double window_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                    window_start)
+          .count();
+  // 有界收尾：合计 300ms 不再增长即停，最多 2 秒。
+  {
+    std::uint64_t last_total = 0;
+    auto quiet_since = std::chrono::steady_clock::now();
+    const auto hard_deadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < hard_deadline) {
+      std::uint64_t total = 0;
+      for (const auto& s : subs) {
+        total += s->received.load(std::memory_order_acquire);
+      }
+      if (total != last_total) {
+        last_total = total;
+        quiet_since = std::chrono::steady_clock::now();
+      } else if (std::chrono::steady_clock::now() - quiet_since > 300ms) {
+        break;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+  }
+  const ResourceSample after = SampleResources();
+  const BenchEnv env = firefly::bench::CollectEnv(FIREFLY_WITH_NNG ? "nng"
+                                                                  : "memory");
+  const std::string json =
+      BuildJson(opt, env, before, after, 0, 0, window_s, subs);
+  if (!firefly::bench::WriteJson(opt.json, json)) {
+    std::fprintf(stderr, "cannot write %s\n", opt.json.c_str());
+    firefly::Clear();
+    return 7;
+  }
+  firefly::Clear();
+  return 0;
+}
+
+int RunCrossPub(const Options& opt) {
+  if (!firefly::Init("firefly_bench_pubsub_pub")) {
+    std::fprintf(stderr, "firefly::Init failed\n");
+    return 3;
+  }
+  auto node = firefly::CreateNode("cross_pub");
+  if (!node) {
+    std::fprintf(stderr, "CreateNode(cross_pub) failed\n");
+    return 3;
+  }
+  auto writer = node.value->CreateWriter<BenchMessage>(opt.channel);
+  if (!writer) {
+    std::fprintf(stderr, "CreateWriter(%s) failed\n", opt.channel.c_str());
+    return 5;
+  }
+  const auto ready_deadline = std::chrono::steady_clock::now() + 15s;
+  while (!writer.value->HasReader() &&
+         std::chrono::steady_clock::now() < ready_deadline) {
+    std::this_thread::sleep_for(20ms);
+  }
+  if (!writer.value->HasReader()) {
+    std::fprintf(stderr, "no reader attached within 15s\n");
+    return 6;
+  }
+  std::fprintf(stderr, "%s\n", kPubReady);
+  std::fflush(stderr);
+
+  const std::string payload(static_cast<std::size_t>(opt.size), 'x');
+  BenchMessage msg;
+  msg.set_payload(payload);
+  std::uint64_t seq = 0;
+  std::uint64_t sent = 0;
+  std::uint64_t accepted = 0;
+  const auto send_one = [&]() {
+    msg.set_seq(++seq);
+    msg.set_sent_ns(SteadyNowNs());
+    if (writer.value->Write(msg) == firefly::WriteStatus::kAccepted) ++accepted;
+    ++sent;
+  };
+  auto publish_for = [&](double seconds) {
+    const auto end =
+        std::chrono::steady_clock::now() +
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(seconds));
+    if (opt.rate > 0) {
+      auto tick = std::chrono::steady_clock::now();
+      double credit = 0.0;
+      while (std::chrono::steady_clock::now() < end) {
+        credit += static_cast<double>(opt.rate) / 1000.0;
+        const int batch = static_cast<int>(credit);
+        credit -= batch;
+        for (int i = 0; i < batch; ++i) send_one();
+        tick += 1ms;
+        std::this_thread::sleep_until(tick);
+      }
+    } else {
+      while (std::chrono::steady_clock::now() < end) send_one();
+    }
+  };
+
+  publish_for(opt.warmup);
+  // 标记帧：连发 20 条，覆盖订阅握手尚未完成的时段；订阅端只认第一条。
+  for (int i = 0; i < 20; ++i) {
+    BenchMessage marker;
+    marker.set_seq(0);
+    marker.set_sent_ns(SteadyNowNs());
+    writer.value->Write(marker);
+    std::this_thread::sleep_for(10ms);
+  }
+  sent = 0;
+  accepted = 0;
+
+  const ResourceSample before = SampleResources();
+  const auto window_start = std::chrono::steady_clock::now();
+  publish_for(opt.duration);
+  const double window_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                    window_start)
+          .count();
+  const ResourceSample after = SampleResources();
+  const BenchEnv env = firefly::bench::CollectEnv(FIREFLY_WITH_NNG ? "nng"
+                                                                  : "memory");
+  const std::vector<std::shared_ptr<SubStats>> none;
+  const std::string json =
+      BuildJson(opt, env, before, after, sent, accepted, window_s, none);
+  if (!firefly::bench::WriteJson(opt.json, json)) {
+    std::fprintf(stderr, "cannot write %s\n", opt.json.c_str());
+    firefly::Clear();
+    return 7;
+  }
+  firefly::Clear();
+  return 0;
+}
+
+int RunCross(const Options& opt) {
+  if (opt.role == "sub") return RunCrossSub(opt);
+  if (opt.role == "pub") return RunCrossPub(opt);
+  std::fprintf(stderr, "cross mode needs --role pub|sub\n");
+  return 2;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   Options opt;
   if (!ParseArgs(argc, argv, &opt)) return 2;
+  if (opt.mode == "cross") return RunCross(opt);
   if (opt.mode != "inproc") {
     std::fprintf(stderr,
-                 "bench_pubsub: mode '%s' is not implemented yet (only inproc)\n",
+                 "bench_pubsub: unknown mode '%s' (inproc|cross)\n",
                  opt.mode.c_str());
     return 2;
   }

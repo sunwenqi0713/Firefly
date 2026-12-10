@@ -1,0 +1,65 @@
+{
+  "tool": "bench_rpc",
+  "schema": 1,
+  "env": {
+    "backend": "nng",
+    "build_type": "Release",
+    "compiler": "MSVC 194435209",
+    "os": "Windows 10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "cores": 16,
+    "commit": "816ad68",
+    "firefly_version": "0.1.0",
+    "protobuf_version": "6.33.4",
+    "nng_version": "1.11.0"
+  },
+  "params": {
+    "mode": "cross",
+    "clients": 4,
+    "calls_per_client": 300,
+    "size": 1024,
+    "timeout_ms": 2000,
+    "restart": false,
+    "service": "bench/cross-echo",
+    "role": "driver"
+  },
+  "result": {
+    "calls": 1200,
+    "ok": 1200,
+    "timeout": 0,
+    "error": 0,
+    "success_rate": 1,
+    "elapsed_s": 9.87874,
+    "qps": 121.473,
+    "restart_performed": false,
+    "latency_us": {
+      "samples": 1200,
+      "mean": 32687.7,
+      "p50": 30293.2,
+      "p95": 52515.6,
+      "p99": 61351.6,
+      "max": 66905.9
+    }
+  },
+  "resources": {
+    "before": {
+      "cpu_s": 0.03125,
+      "rss_bytes": 12447744,
+      "threads": 49,
+      "handles": 205,
+      "valid": true
+    },
+    "after": {
+      "cpu_s": 0.3125,
+      "rss_bytes": 12611584,
+      "threads": 49,
+      "handles": 207,
+      "valid": true
+    }
+  },
+  "notes": [
+    "service ran in a separate process",
+    "latency is the client-side round trip and is same-host only"
+  ]
+}

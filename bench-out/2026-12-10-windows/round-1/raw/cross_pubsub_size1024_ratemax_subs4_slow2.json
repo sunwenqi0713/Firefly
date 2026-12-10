@@ -1,0 +1,103 @@
+{
+  "tool": "bench_pubsub",
+  "schema": 1,
+  "env": {
+    "backend": "nng",
+    "build_type": "Release",
+    "compiler": "MSVC 194435209",
+    "os": "Windows 10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "cores": 16,
+    "commit": "816ad68",
+    "firefly_version": "0.1.0",
+    "protobuf_version": "6.33.4",
+    "nng_version": "1.11.0"
+  },
+  "params": {
+    "mode": "cross",
+    "rate": 0,
+    "size": 1024,
+    "duration_s": 5,
+    "warmup_s": 1,
+    "subscribers": 4,
+    "slow_subscribers": 2,
+    "latency_enabled": false,
+    "channel": "bench/cross",
+    "role": "driver"
+  },
+  "subscribers": [
+    {
+      "index": 0,
+      "slow": true,
+      "received": 634,
+      "first_seq": 11298,
+      "last_seq": 58158,
+      "expected": 46861,
+      "lost": 46227,
+      "drop_rate": 0.986471
+    },
+    {
+      "index": 1,
+      "slow": true,
+      "received": 634,
+      "first_seq": 11298,
+      "last_seq": 58158,
+      "expected": 46861,
+      "lost": 46227,
+      "drop_rate": 0.986471
+    },
+    {
+      "index": 2,
+      "slow": false,
+      "received": 24994,
+      "first_seq": 11415,
+      "last_seq": 58158,
+      "expected": 46744,
+      "lost": 21750,
+      "drop_rate": 0.4653
+    },
+    {
+      "index": 3,
+      "slow": false,
+      "received": 24780,
+      "first_seq": 11415,
+      "last_seq": 58158,
+      "expected": 46744,
+      "lost": 21964,
+      "drop_rate": 0.469878
+    }
+  ],
+  "result": {
+    "sent": 46744,
+    "accepted": 46744,
+    "window_s": 5.00008,
+    "publish_rate": 9348.65,
+    "received_total": 51042,
+    "expected_total": 187210,
+    "lost_total": 136168,
+    "effective_throughput": 10208.236668213309,
+    "effective_drop_rate": 0.7273543079963677
+  },
+  "resources": {
+    "before": {
+      "cpu_s": 1.01562,
+      "rss_bytes": 12013568,
+      "threads": 41,
+      "handles": 193,
+      "valid": true
+    },
+    "after": {
+      "cpu_s": 6.23438,
+      "rss_bytes": 12034048,
+      "threads": 41,
+      "handles": 195,
+      "valid": true
+    }
+  },
+  "notes": [
+    "publisher and subscribers ran in separate processes",
+    "same host only: sent_ns comes from the publisher process clock",
+    "cross-process warmup uses a marker frame to align the window"
+  ]
+}

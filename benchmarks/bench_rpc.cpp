@@ -43,6 +43,9 @@ using firefly::bench::SteadyNowNs;
 constexpr int kWarmupCalls = 20;
 
 struct Options {
+  std::string mode = "inproc";
+  std::string role = "all";  // cross 模式下为 service / client
+  double serve = 120.0;      // cross 模式下 service 角色的存活时长（秒）
   int clients = 1;
   int calls = 1000;       // 每个 Client 的调用次数
   int size = 64;
@@ -55,6 +58,9 @@ struct Options {
 void PrintUsage() {
   std::fprintf(stderr,
                "usage: firefly_bench_rpc [options]\n"
+               "  --mode inproc|cross      cross 需要另一进程配合（--role service|client）\n"
+               "  --role service|client    cross 模式下的本进程角色\n"
+               "  --serve SEC              service 角色的存活时长（默认 120）\n"
                "  --clients N      concurrent clients, one Node each (default 1)\n"
                "  --calls N        calls per client (default 1000)\n"
                "  --size N         request/response payload bytes (default 64)\n"
@@ -77,6 +83,18 @@ bool ParseArgs(int argc, char** argv, Options* opt) {
     if (arg == "--help" || arg == "-h") {
       PrintUsage();
       return false;
+    } else if (arg == "--mode") {
+      const char* v = next("--mode");
+      if (v == nullptr) return false;
+      opt->mode = v;
+    } else if (arg == "--role") {
+      const char* v = next("--role");
+      if (v == nullptr) return false;
+      opt->role = v;
+    } else if (arg == "--serve") {
+      const char* v = next("--serve");
+      if (v == nullptr) return false;
+      opt->serve = std::atof(v);
     } else if (arg == "--clients") {
       const char* v = next("--clients");
       if (v == nullptr) return false;
@@ -205,7 +223,7 @@ std::string BuildJson(const Options& opt, const BenchEnv& env,
       << ",\"nng_version\":" << JsonString(env.nng_version)
       << '}';
   out << ",\"params\":{"
-      << "\"mode\":\"inproc\""
+      << "\"mode\":" << JsonString(opt.mode)
       << ",\"clients\":" << opt.clients
       << ",\"calls_per_client\":" << opt.calls
       << ",\"size\":" << opt.size
@@ -253,11 +271,119 @@ std::string BuildJson(const Options& opt, const BenchEnv& env,
   return out.str();
 }
 
+// ---------------- 跨进程模式 ----------------
+// service 与 client 分属两个进程，靠发现中心配对；驱动脚本先起 service、
+// 等它就绪，再起 client 采集，结束后终止 service。
+constexpr char kServiceReady[] = "BENCH_SERVICE_READY";
+
+int RunCrossService(const Options& opt) {
+  if (!firefly::Init("firefly_bench_rpc_srv")) {
+    std::fprintf(stderr, "firefly::Init failed\n");
+    return 3;
+  }
+  auto node = firefly::CreateNode("cross_rpc_srv");
+  if (!node) {
+    std::fprintf(stderr, "CreateNode(cross_rpc_srv) failed\n");
+    return 3;
+  }
+  const auto handler = [](const std::shared_ptr<const EchoRequest>& request)
+      -> firefly::ServiceResult<EchoResponse> {
+    auto response = std::make_shared<EchoResponse>();
+    response->set_seq(request->seq());
+    response->set_payload(request->payload());
+    return {firefly::ErrorCode::kOk, response};
+  };
+  auto service = node.value->CreateService<EchoRequest, EchoResponse>(
+      opt.service, handler);
+  if (!service) {
+    std::fprintf(stderr, "CreateService(%s) failed\n", opt.service.c_str());
+    return 4;
+  }
+  std::fprintf(stderr, "%s\n", kServiceReady);
+  std::fflush(stderr);
+  std::this_thread::sleep_for(
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::duration<double>(opt.serve)));
+  return 0;
+}
+
+int RunCrossClient(const Options& opt) {
+  if (!firefly::Init("firefly_bench_rpc_cli")) {
+    std::fprintf(stderr, "firefly::Init failed\n");
+    return 3;
+  }
+  std::vector<ClientHandles> handles;
+  handles.reserve(static_cast<std::size_t>(opt.clients));
+  for (int i = 0; i < opt.clients; ++i) {
+    ClientHandles entry;
+    entry.node = firefly::CreateNode("cross_rpc_cli_" + std::to_string(i)).value;
+    if (!entry.node) {
+      std::fprintf(stderr, "CreateNode(cross_rpc_cli_%d) failed\n", i);
+      return 5;
+    }
+    auto client = entry.node->CreateClient<EchoRequest, EchoResponse>(
+        opt.service);
+    if (!client) {
+      std::fprintf(stderr, "CreateClient(%s) failed\n", opt.service.c_str());
+      return 5;
+    }
+    entry.client = client.value;
+    handles.push_back(std::move(entry));
+  }
+  const auto wait_budget = std::chrono::milliseconds(opt.timeout_ms);
+  for (const auto& entry : handles) {
+    // 跨进程启动有先后，服务端注册可能晚于客户端创建：给 15 秒窗口。
+    if (!entry.client->WaitForService(std::max(wait_budget, std::chrono::milliseconds(15000)))) {
+      std::fprintf(stderr, "service '%s' did not become ready\n",
+                   opt.service.c_str());
+      return 6;
+    }
+  }
+  const std::string payload(static_cast<std::size_t>(opt.size), 'x');
+  {
+    std::vector<ClientResult> warm(handles.size());
+    RunRound(handles, payload, kWarmupCalls, opt.timeout_ms, warm.data());
+  }
+  const ResourceSample before = SampleResources();
+  std::vector<ClientResult> results(handles.size());
+  const auto total_start = std::chrono::steady_clock::now();
+  RunRound(handles, payload, opt.calls, opt.timeout_ms, results.data());
+  const double elapsed_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                    total_start)
+          .count();
+  const ResourceSample after = SampleResources();
+  const BenchEnv env = firefly::bench::CollectEnv(FIREFLY_WITH_NNG ? "nng"
+                                                                  : "memory");
+  const std::string json = BuildJson(opt, env, before, after, elapsed_s,
+                                     results, false);
+  if (!firefly::bench::WriteJson(opt.json, json)) {
+    std::fprintf(stderr, "cannot write %s\n", opt.json.c_str());
+    firefly::Clear();
+    return 8;
+  }
+  firefly::Clear();
+  return 0;
+}
+
+int RunCross(const Options& opt) {
+  if (opt.role == "service") return RunCrossService(opt);
+  if (opt.role == "client") return RunCrossClient(opt);
+  std::fprintf(stderr, "cross mode needs --role service|client\n");
+  return 2;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   Options opt;
   if (!ParseArgs(argc, argv, &opt)) return 2;
+  if (opt.mode == "cross") return RunCross(opt);
+  if (opt.mode != "inproc") {
+    std::fprintf(stderr, "bench_rpc: unknown mode '%s' (inproc|cross)\n",
+                 opt.mode.c_str());
+    return 2;
+  }
 
   if (!firefly::Init("firefly_bench_rpc")) {
     std::fprintf(stderr, "firefly::Init failed\n");

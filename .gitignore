@@ -6,6 +6,7 @@
 /build-mem/
 /build-no-nng/
 # 基线与一次性验证目录（bench 产物、最小配置验证）
+/build-release/
 /build-bench/
 /build-min/
 /build-bench-only/

@@ -35,7 +35,45 @@ cmake --build build --target firefly_bench_pubsub
 | `--channel NAME` | 通道名 |
 | `--json PATH` | 写结果 JSON；缺省写 stdout |
 
-日志走 stderr，JSON 走 stdout，可以直接 `| python -c 'import json,sys; ...'`。
+三个工具守同一条输出约定：**日志与进度行一律走 stderr，stdout 只放 JSON**（缺省写 stdout），因此可以直接 `| python -c 'import json,sys; ...'`。采集脚本就是按 `json.loads(stdout)` 解析的，任何一行非 JSON 输出都会让整轮矩阵失败——加进度打印时别顺手写 `printf`。
+
+### 跨进程模式
+
+`firefly_bench_pubsub` 与 `firefly_bench_rpc` 支持 `--mode cross`，由两个进程
+分工，**不要单独运行**，用 `scripts/bench_cross.py` 驱动：
+
+```bash
+python scripts/bench_cross.py build/firefly_bench_pubsub build/firefly_bench_rpc bench-out
+```
+
+- Pub/Sub：`--role sub` 先起并打印 `BENCH_SUB_READY`，驱动再起 `--role pub`；
+  发布端预热结束后连发若干 `seq==0` 的标记帧，订阅端收到第一条标记即清零
+  计数并开始自己的窗口。首发标记可能落在订阅握手之前被丢弃，所以连发、且
+  只认第一条。
+- RPC：`--role service` 起服务并打印 `BENCH_SERVICE_READY`，客户端
+  `--role client` 调用；服务端由驱动在客户端结束后终止（`--serve` 是兜底上限）。
+- 合并由驱动完成：发布端只知道发了多少、订阅端只知道收到多少，脚本把两侧
+  拼成一条记录，缺一半就判失败而不是猜。
+- 跨进程延迟只在**同机**可比（`sent_ns` 来自发布端进程的 `steady_clock`）。
+
+### `firefly_bench_scaling`
+
+订阅者数量曲线：一次运行内依次建 N 个订阅者（每个一个独立 Node），逐点采样，
+每点测完即拆，避免上一个点的队列残留污染下一个。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--counts LIST` | 订阅者数量序列，默认 `1,2,4,8` |
+| `--slow-ratio R` | 前 `round(N*R)` 个订阅者在回调里 `sleep 500us` |
+| `--size N` | 负载字节数，默认 1024 |
+| `--rate N` | 发布速率，`0` 不限速 |
+| `--duration SEC` | 每个点的采样窗口，默认 3 |
+| `--warmup SEC` | 每个点的预热，默认 0.5 |
+| `--json PATH` | 写结果 JSON（`points` 数组） |
+
+与 `bench_pubsub` 的分工：那个一次只跑一个场景、扫描交给脚本；这里一次跑完
+一条曲线，因为「订阅者数量」的价值在于同一时刻的相对关系，分批调用会让每点
+的机器状态不同，曲线反而不可比。
 
 ### `firefly_bench_rpc`
 
@@ -86,17 +124,28 @@ RPC 的口径：
 | `result.qps` | `ok / elapsed_s` |
 | `result.latency_us.{p50,p95,p99,max}` | **只统计成功调用**的往返耗时 |
 
-`elapsed_s` 覆盖整个窗口（`--restart` 时含重建服务的停顿），不是各轮成功耗时之和。当前实现里每次 `SendRequest` 都会重新解析地址并建连，因此延迟主要在连接建立而不是序列化——报告里不要把 RPC 延迟解释成编解码成本。
+`elapsed_s` 覆盖整个窗口（`--restart` 时含重建服务的停顿），不是各轮成功耗时之和。每次 `SendRequest` 都会重新查发现记录，端点未变时复用已建连接——所以延迟既不是编解码成本，也不是建连成本，真正的下限在下面的等待切片。
+
+**延迟数字怎么读。** Release 三轮基线里同步 RPC 的 p50 是 30–53 ms、p99 60 ms 上下、单客户端 qps 19–36，与消息大小和客户端数基本无关。原因是 NNG requester 收帧用**非阻塞 `nng_recv` + 定时等待切片**（`kPollSliceMs = 20`）：响应只有在对齐到切片边界时才被看见，一次调用至少付一个切片；而 Windows 上 `cv.wait_for` 的实际粒度是 13–28 ms（`wait_for(1ms)` 实测 13.4 ms、`wait_for(20ms)` 实测 28.2 ms），于是常见两个切片。这份基线里的 RPC 延迟只能当作**同一台机器上的相对量**，用来对比改动前后；不要解释成业务耗时，也不要当成分位上限。机制与收口标准见 [known-gaps.md](../architecture/known-gaps.md) G15。
 
 ## 4. 参数矩阵与留档
 
-`scripts/bench_matrix.py` 与 `scripts/bench_rpc_matrix.py` 跑固定矩阵并把结果落盘：
+`scripts/bench_matrix.py`、`bench_rpc_matrix.py`、`bench_scaling_matrix.py` 与
+`bench_cross.py` 跑固定矩阵并把结果落盘。正式基线用 `bench_baseline.py` 串起来：
 
 ```bash
-python scripts/bench_matrix.py build/firefly_bench_pubsub build/bench-out
-python scripts/bench_rpc_matrix.py build/firefly_bench_rpc build/bench-out
-# 两个脚本都支持 --quick：窗口/调用数压缩，只用于冒烟
+python scripts/bench_baseline.py \
+    --pubsub build-release/firefly_bench_pubsub \
+    --rpc build-release/firefly_bench_rpc \
+    --scaling build-release/firefly_bench_scaling \
+    --out bench-out/2026-12-10-windows --rounds 3 --with-cross scripts/bench_cross.py
 ```
+
+- 每轮一个子目录，保留原始 JSON；`baseline.csv` 是每轮每场景一行，
+  `baseline.md` 给中位数与轮间波动（min–max），`README.md` 记环境与复跑命令。
+- 所有脚本都支持 `--quick`：窗口/调用数压缩，只用于冒烟，不能当基线。
+- `--reuse` 跳过测量、只按已有 `round-N/` 重算汇总：改的是**汇总口径**（列、单位、
+  中位数算法）时用它，别为了换个表格再测一遍——机器状态已经变了，重测等于换了一批数据。
 
 产物：
 
@@ -107,29 +156,40 @@ bench-out/summary.csv / summary.md          Pub/Sub：吞吐与丢失
 bench-out/summary-rpc.csv / summary-rpc.md  RPC：成功率、QPS 与延迟分位
 ```
 
-两个矩阵：
+矩阵：
 
 - Pub/Sub：`size ∈ {64, 1024, 65536}` × `rate ∈ {1000, 10000, max}`，单订阅者，窗口 5 秒；
-- RPC：`clients ∈ {1, 4}` × `size ∈ {64, 1024}`，外加一组 `--restart`。重启场景单独成行：成功率的含义与稳态不同，不放到同一条曲线里比较。
+  外加多订阅者/慢订阅者对照：`(2,0)`、`(4,0)`、`(4,2)`（size 1024、不限速）；
+- RPC：`clients ∈ {1, 4}` × `size ∈ {64, 1024}`，外加一组 `--restart`。重启场景单独成行：
+  成功率的含义与稳态不同，不放到同一条曲线里比较；
+- 扩展性：`counts = 1,2,4,8` × `slow_ratio ∈ {0, 0.5}`；
+- 跨进程：Pub/Sub 四组（含慢订阅者）+ RPC 三组。
 
-留档要求：**同一台机器、Release、至少三轮**，把 `summary*.csv` 与 commit 号一起保存；跨机器对比没有意义。
+留档要求：**同一台机器、Release、至少三轮**。`bench_baseline.py` 把三轮、四类
+矩阵一次跑完；结果目录整份提交或作为 CI 产物保存，commit 号在每份 JSON 里。
+跨机器对比没有意义：绝对数字随 CPU、内核调度与构建类型变化。
 
 ## 5. CI
 
-Windows 与 Linux 系统包两个作业在配置时打开 `-DFIREFLY_BUILD_BENCHMARKS=ON`，`bench_smoke` 作为 CTest 用例随全量测试执行（`RUN_SERIAL`，避免并发干扰样本）。它只校验：
+Windows 与 Linux 系统包两个作业在配置时打开 `-DFIREFLY_BUILD_BENCHMARKS=ON`，`bench_smoke` 作为 CTest 用例随全量测试执行（`RUN_SERIAL`，避免并发干扰样本）。`bench-baseline` 作业（手动触发）跑三轮 Release 并上传整份结果，用于 Linux 侧留档。它只校验：
 
 - 进程退出码为 0，输出是合法 JSON；
 - `env` 关键字段非空，`params.rate` 与输入一致；
 - `sent`、`accepted`、`received` 均大于 0；
-- 每个订阅者的序号不倒退，`resources.after.valid` 为真。
+- 每个订阅者的序号不倒退，`resources.after.valid` 为真；
+- 扩展性工具：`points` 数量与 `--counts` 一致，每个点的 `sent`、`window_s` 非零。
 
 ## 6. 当前边界
 
-已交付同进程 Pub/Sub 与 RPC。以下部分仍在推进，**不要用现有工具得出跨进程结论**：
+已交付：同进程 Pub/Sub 与 RPC、跨进程 Pub/Sub 与 RPC、订阅者数量/慢订阅者
+曲线、三轮基线汇总。
 
-- 跨进程 Pub/Sub 与跨进程 RPC（`--mode cross` 尚未实现）；
-- 扩展性场景（多订阅者扫描、慢订阅者比例、订阅者数量对吞吐的影响）；
-- 服务反复启停后的资源趋势（单次 `--restart` 只验证恢复，不构成趋势）；
-- 启用与关闭基准的构建路径对比验证。
+仍然不做或不做承诺的部分：
 
-在补齐之前，跨进程性能只能用现有跨进程用例的时延（秒级）做定性判断，不能当吞吐基线。
+- **跨机对比**：`sent_ns` 只在同机可比，跨机只能比吞吐，不能比延迟；
+- **服务反复启停后的资源趋势**：`--restart` 只验证恢复，要趋势得自己在外层
+  循环调用并记录 `resources.before` 的变化；
+- **阈值门禁**：CI 只跑结构 smoke，不设吞吐/延迟阈值——绝对数字随机器变化，
+  写死阈值只会制造随机红灯；
+- **启用与关闭基准的构建路径对比**：两条路径各自都有 CI 覆盖（开基准的作业
+  与默认构建），但没有专门的对照报告。

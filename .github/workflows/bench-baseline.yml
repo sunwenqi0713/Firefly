@@ -1,0 +1,126 @@
+name: bench-baseline
+
+# 正式性能基线的采集入口：Release、固定矩阵、多轮，产物整份上传。
+# 只在手动触发时运行——基线不是门禁，跑在每次 push 上只会拖慢流水线，
+# 而且共享 runner 的绝对数字没有可比性。
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "轮数（默认 3）"
+        required: false
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-baseline:
+    name: Linux / Release 基线
+    runs-on: ubuntu-24.04
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装构建工具
+        run: sudo apt-get update -qq && sudo apt-get install -y cmake ninja-build g++ python3
+
+      - name: 引导 vcpkg
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: 配置 + 构建（Release，含基准）
+        run: |
+          cmake -S . -B build-release -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DFIREFLY_WITH_NNG=ON \
+            -DFIREFLY_BUILD_BENCHMARKS=ON -DBUILD_TESTING=OFF
+          cmake --build build-release --parallel 4
+
+      - name: 采集基线（三轮）
+        run: |
+          python3 scripts/bench_baseline.py \
+            --pubsub build-release/firefly_bench_pubsub \
+            --rpc build-release/firefly_bench_rpc \
+            --scaling build-release/firefly_bench_scaling \
+            --out bench-out/linux --rounds "${{ inputs.rounds }}" \
+            --with-cross scripts/bench_cross.py \
+            --tag linux-release
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-baseline-linux
+          path: bench-out/linux
+          if-no-files-found: warn
+
+  windows-baseline:
+    name: Windows / Release 基线
+    runs-on: windows-2022
+    env:
+      VCPKG_ROOT: C:\vcpkg
+      VCPKG_TRIPLET: x64-windows
+      VSLANG: "1033"
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 注入 MSVC 环境
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: 确认 ninja
+        shell: bash
+        run: ninja --version || choco install ninja -y --no-progress
+
+      - name: 准备依赖缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            ${{ github.workspace }}\build-release\vcpkg_installed
+          key: vcpkg-baseline-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+
+      - name: 配置 + 构建（Release，含基准）
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake -S . -B build-release -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_APPLOCAL_DEPS=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DFIREFLY_WITH_NNG=ON \
+            -DFIREFLY_BUILD_BENCHMARKS=ON -DBUILD_TESTING=OFF
+          cmake --build build-release --parallel
+
+      - name: 注入依赖 DLL 路径
+        shell: bash
+        run: |
+          for d in "$GITHUB_WORKSPACE/build-release/vcpkg_installed/$VCPKG_TRIPLET/bin"; do
+            if [ -d "$d" ]; then
+              printf '%s\n' "$d" | tr '/' '\\' >> "$GITHUB_PATH"
+            fi
+          done
+
+      - name: 采集基线（三轮）
+        shell: bash
+        run: |
+          python scripts/bench_baseline.py \
+            --pubsub build-release/firefly_bench_pubsub.exe \
+            --rpc build-release/firefly_bench_rpc.exe \
+            --scaling build-release/firefly_bench_scaling.exe \
+            --out bench-out/windows --rounds "${{ inputs.rounds }}" \
+            --with-cross scripts/bench_cross.py \
+            --tag windows-release
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-baseline-windows
+          path: bench-out/windows
+          if-no-files-found: warn

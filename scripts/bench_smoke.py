@@ -88,12 +88,29 @@ def check_rpc(doc):
     return result["ok"]
 
 
+def check_scaling(doc, expected_points):
+    require(doc.get("tool") == "bench_scaling", "unexpected tool name")
+    require(doc.get("schema") == 1, "unexpected schema version")
+    params = doc.get("params", {})
+    require(params.get("mode") == "inproc", "unexpected mode")
+    points = doc.get("points", [])
+    require(len(points) == expected_points,
+            "expected {} points, got {}".format(expected_points, len(points)))
+    for point in points:
+        require(point.get("sent", 0) > 0, "scaling point sent nothing")
+        require(point.get("window_s", 0) > 0, "scaling point has empty window")
+        require(point.get("effective_throughput", 0) >= 0.0,
+                "negative throughput")
+    return [p["subscribers"] for p in points]
+
+
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("usage: bench_smoke.py <firefly_bench_pubsub> <firefly_bench_rpc>",
-              file=sys.stderr)
+    if len(sys.argv) not in (3, 4):
+        print("usage: bench_smoke.py <firefly_bench_pubsub> <firefly_bench_rpc>"
+              " [firefly_bench_scaling]", file=sys.stderr)
         return 2
     pubsub_exe, rpc_exe = sys.argv[1], sys.argv[2]
+    scaling_exe = sys.argv[3] if len(sys.argv) == 4 else None
     common = ["--size", "64", "--duration", "1", "--warmup", "0.2"]
 
     single = run(pubsub_exe, ["--rate", "500"] + common)
@@ -108,6 +125,12 @@ def main() -> int:
     calls = check_rpc(run(rpc_exe, ["--clients", "2", "--calls", "50",
                                    "--size", "64"]))
     print("bench smoke: {} rpc calls succeeded".format(calls))
+
+    if scaling_exe:
+        doc = run(scaling_exe, ["--counts", "1,2", "--size", "256",
+                                "--duration", "0.5", "--warmup", "0.1"])
+        counts = check_scaling(doc, 2)
+        print("bench smoke: scaling points {} ok".format(counts))
 
     print("bench smoke OK")
     return 0
