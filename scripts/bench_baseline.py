@@ -3,7 +3,8 @@
 
 用法：
   bench_baseline.py --pubsub <exe> --rpc <exe> --scaling <exe> --out DIR
-                    [--rounds 3] [--with-cross <bench_cross.py>] [--quick]
+                    [--soak <exe>] [--rounds 3] [--with-cross <bench_cross.py>]
+                    [--quick]
 
 产物：
   <out>/round-1..N/            每轮的原始 JSON 与各矩阵 summary
@@ -72,11 +73,55 @@ def aggregate(rows, metric):
     return summary
 
 
+def soak_table(out, rounds, inner_rounds):
+    """启停 soak 的轮间对照：每轮的斜率先分「段 / 指标」列出来。
+
+    只看中位数会把"某一轮整体在涨"抹平，而 soak 关心的正是这个；线程数与
+    句柄数的斜率应当恒为 0，RSS 允许有分配器驻留带来的小幅正值。
+    """
+    per_round = []
+    for index in range(1, rounds + 1):
+        path = out / "round-{}".format(index) / "raw" / "soak.json"
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            per_round.append({})
+            continue
+        per_round.append(doc.get("summary", {}))
+    if not any(per_round):
+        return []
+
+    metrics = (("rss_bytes", "RSS KiB/轮", 1.0 / 1024.0),
+               ("threads", "线程/轮", 1.0),
+               ("handles", "句柄/轮", 1.0))
+    lines = ["", "## 启停 soak（每轮内部 {} 轮循环，斜率为每轮增量）".format(
+        inner_rounds), ""]
+    lines.append("| 段 / 指标 | " + " | ".join(
+        "第{}轮".format(i) for i in range(1, rounds + 1)) + " |")
+    lines.append("| --- | " + " | ".join("---" for _ in range(rounds)) + " |")
+    for phase in ("endpoints", "instances"):
+        for key, label, scale in metrics:
+            cells = []
+            for summary in per_round:
+                block = summary.get(phase, {}).get(key, {})
+                slope = block.get("slope_per_round")
+                cells.append("-" if slope is None
+                             else "{:.1f}".format(slope * scale))
+            lines.append("| {} / {} | {} |".format(phase, label,
+                                                   " | ".join(cells)))
+    lines.append("")
+    lines.append("线程数与句柄数的斜率应为 0；RSS 斜率的小幅正值来自堆未立即归还，"
+                 "持续线性增长才需要复核（口径见 docs/guides/benchmarks.md §5）。")
+    return lines
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pubsub", required=True)
     parser.add_argument("--rpc", required=True)
     parser.add_argument("--scaling", required=True)
+    parser.add_argument("--soak", default="",
+                        help="firefly_bench_soak；给了就在每轮末尾跑一次启停 soak")
     parser.add_argument("--out", required=True)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--with-cross", default="")
@@ -90,6 +135,7 @@ def main() -> int:
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     quick = ["--quick"] if args.quick else []
+    soak_inner = 20 if args.quick else 100
     all_rows = []
 
     for index in range(1, args.rounds + 1):
@@ -112,6 +158,14 @@ def main() -> int:
                 run([sys.executable, str(here / "bench_cross.py"), args.pubsub,
                      args.rpc, str(round_dir)] + quick,
                     "cross matrix round {}".format(index))
+            if args.soak:
+                # soak 的"重复"维度是轮次，不需要外三层再重测一遍；每轮跑一次
+                # 中等长度的长跑，看斜率在轮与轮之间是否可重复。
+                raw_dir = round_dir / "raw"
+                raw_dir.mkdir(parents=True, exist_ok=True)
+                run([args.soak, "--rounds", str(soak_inner), "--endpoints", "4",
+                     "--json", str(raw_dir / "soak.json")],
+                    "soak round {}".format(index))
 
         for name in ("summary.csv", "summary-rpc.csv", "scaling.csv",
                      "cross-summary.csv"):
@@ -162,6 +216,8 @@ def main() -> int:
         for scenario, stat in sorted(latency.items()):
             lines.append("| {} | {:.2f} ms | {:.1%} |".format(
                 scenario, stat["median"] / 1000.0, stat["spread"]))
+    soak_lines = soak_table(out, args.rounds, soak_inner) if args.soak else []
+    lines.extend(soak_lines)
     (out / "baseline.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     readme = [
@@ -185,6 +241,7 @@ def main() -> int:
         "python scripts/bench_baseline.py --pubsub build-release/firefly_bench_pubsub \\",
         "    --rpc build-release/firefly_bench_rpc \\",
         "    --scaling build-release/firefly_bench_scaling \\",
+        "    --soak build-release/firefly_bench_soak \\",
         "    --out bench-out/{} --rounds {}".format(args.tag, args.rounds),
         "```",
         "",

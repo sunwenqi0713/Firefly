@@ -588,9 +588,14 @@ if(FIREFLY_BUILD_BENCHMARKS)
   target_link_libraries(firefly_bench_scaling PRIVATE
       firefly bench_messages bench_support)
 
+  add_executable(firefly_bench_soak benchmarks/bench_soak.cpp)
+  target_link_libraries(firefly_bench_soak PRIVATE
+      firefly bench_messages bench_support)
+
   if(MSVC)
     foreach(_bench_tgt IN ITEMS bench_messages bench_support firefly_bench_pubsub
-                               firefly_bench_rpc firefly_bench_scaling)
+                               firefly_bench_rpc firefly_bench_scaling
+                               firefly_bench_soak)
       target_compile_options(${_bench_tgt} PRIVATE /utf-8 /EHsc)
     endforeach()
   endif()
@@ -603,7 +608,8 @@ if(FIREFLY_BUILD_BENCHMARKS)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench_smoke.py
                      $<TARGET_FILE:firefly_bench_pubsub>
                      $<TARGET_FILE:firefly_bench_rpc>
-                     $<TARGET_FILE:firefly_bench_scaling>)
+                     $<TARGET_FILE:firefly_bench_scaling>
+                     $<TARGET_FILE:firefly_bench_soak>)
     set_tests_properties(bench_smoke PROPERTIES
         TIMEOUT 180
         RUN_SERIAL TRUE

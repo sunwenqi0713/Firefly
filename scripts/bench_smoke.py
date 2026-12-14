@@ -104,13 +104,45 @@ def check_scaling(doc, expected_points):
     return [p["subscribers"] for p in points]
 
 
+def check_soak(doc, expected_rounds_per_phase):
+    require(doc.get("tool") == "bench_soak", "unexpected tool name")
+    require(doc.get("schema") == 1, "unexpected schema version")
+    rounds = doc.get("rounds", [])
+    require(len(rounds) == 2 * expected_rounds_per_phase,
+            "expected {} soak rounds, got {}".format(
+                2 * expected_rounds_per_phase, len(rounds)))
+    for item in rounds:
+        require(item.get("phase") in ("endpoints", "instances"),
+                "unexpected soak phase")
+        require(item.get("create_ms", 0) > 0, "soak round created nothing")
+        require(item.get("resources_valid") is True,
+                "soak resource sampling is unavailable")
+        require(item.get("threads", 0) > 0, "soak round sampled no threads")
+        require(item.get("rss_bytes", 0) > 0, "soak round sampled no memory")
+        # 送达少于发送说明那一轮端点其实没跑起来：soak 工具自己会以非零退出码
+        # 失败，这里再断一次，防止退出码被 ctest 吞掉时看不出原因。
+        require(item.get("received", 0) >= item.get("sent", 0),
+                "soak round delivered less than it sent")
+    summary = doc.get("summary", {})
+    for phase in ("endpoints", "instances"):
+        block = summary.get(phase, {})
+        require(block.get("rounds") == expected_rounds_per_phase,
+                "{} summary has wrong round count".format(phase))
+        for series in ("rss_bytes", "threads", "handles"):
+            entry = block.get(series, {})
+            require(entry.get("slope_per_round") is not None,
+                    "{} summary misses the {} slope".format(phase, series))
+    return [p["phase"] for p in rounds]
+
+
 def main() -> int:
-    if len(sys.argv) not in (3, 4):
+    if len(sys.argv) not in (3, 4, 5):
         print("usage: bench_smoke.py <firefly_bench_pubsub> <firefly_bench_rpc>"
-              " [firefly_bench_scaling]", file=sys.stderr)
+              " [firefly_bench_scaling] [firefly_bench_soak]", file=sys.stderr)
         return 2
     pubsub_exe, rpc_exe = sys.argv[1], sys.argv[2]
-    scaling_exe = sys.argv[3] if len(sys.argv) == 4 else None
+    scaling_exe = sys.argv[3] if len(sys.argv) >= 4 else None
+    soak_exe = sys.argv[4] if len(sys.argv) >= 5 else None
     common = ["--size", "64", "--duration", "1", "--warmup", "0.2"]
 
     single = run(pubsub_exe, ["--rate", "500"] + common)
@@ -131,6 +163,13 @@ def main() -> int:
                                 "--duration", "0.5", "--warmup", "0.1"])
         counts = check_scaling(doc, 2)
         print("bench smoke: scaling points {} ok".format(counts))
+
+    if soak_exe:
+        doc = run(soak_exe, ["--rounds", "2", "--endpoints", "1",
+                             "--messages", "3", "--size", "64",
+                             "--drain-ms", "500"])
+        phases = check_soak(doc, 2)
+        print("bench smoke: soak rounds {} ok".format(phases))
 
     print("bench smoke OK")
     return 0

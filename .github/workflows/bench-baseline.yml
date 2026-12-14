@@ -46,6 +46,7 @@ jobs:
             --pubsub build-release/firefly_bench_pubsub \
             --rpc build-release/firefly_bench_rpc \
             --scaling build-release/firefly_bench_scaling \
+            --soak build-release/firefly_bench_soak \
             --out bench-out/linux --rounds "${{ inputs.rounds }}" \
             --with-cross scripts/bench_cross.py \
             --tag linux-release
@@ -113,6 +114,7 @@ jobs:
             --pubsub build-release/firefly_bench_pubsub.exe \
             --rpc build-release/firefly_bench_rpc.exe \
             --scaling build-release/firefly_bench_scaling.exe \
+            --soak build-release/firefly_bench_soak.exe \
             --out bench-out/windows --rounds "${{ inputs.rounds }}" \
             --with-cross scripts/bench_cross.py \
             --tag windows-release

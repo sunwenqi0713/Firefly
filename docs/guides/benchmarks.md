@@ -35,7 +35,7 @@ cmake --build build --target firefly_bench_pubsub
 | `--channel NAME` | 通道名 |
 | `--json PATH` | 写结果 JSON；缺省写 stdout |
 
-三个工具守同一条输出约定：**日志与进度行一律走 stderr，stdout 只放 JSON**（缺省写 stdout），因此可以直接 `| python -c 'import json,sys; ...'`。采集脚本就是按 `json.loads(stdout)` 解析的，任何一行非 JSON 输出都会让整轮矩阵失败——加进度打印时别顺手写 `printf`。
+四个工具守同一条输出约定：**日志与进度行一律走 stderr，stdout 只放 JSON**（缺省写 stdout），因此可以直接 `| python -c 'import json,sys; ...'`。采集脚本就是按 `json.loads(stdout)` 解析的，任何一行非 JSON 输出都会让整轮矩阵失败——加进度打印时别顺手写 `printf`。
 
 ### 跨进程模式
 
@@ -91,6 +91,40 @@ python scripts/bench_cross.py build/firefly_bench_pubsub build/firefly_bench_rpc
 
 服务端 handler 原样回显：空响应会低估序列化与拷贝成本，测出来的是"空转 RPC"。
 
+### `firefly_bench_soak`
+
+启动/停止 soak：反复建拆端点与实例，看 CPU、RSS、线程数、句柄随轮次的趋势。
+前三者测"跑起来多快"，这个测"反复启停之后有没有涨"。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--phase both\|endpoints\|instances` | 跑哪段循环：一个实例内反复建拆端点 / 每轮新建实例再关停 |
+| `--rounds N` | 每段轮数，默认 20（留档用 200） |
+| `--endpoints N` | 每轮建几个通道，每个通道一对读者/写者，默认 2 |
+| `--messages N` | 每通道每轮发送条数，默认 10 |
+| `--size N` | 负载字节数，默认 256 |
+| `--drain-ms N` | 实例关停的排空预算，默认 1000 |
+| `--json PATH` | 写结果 JSON（`rounds` 数组 + 两段 `summary`） |
+
+每轮先完整建出订阅者、发布者、服务、客户端，跑一轮流量证明它真能用，再全部
+拆掉；资源快照只在**拆完之后**取，所以趋势里不含峰值内存。另有一个实例
+（另一个域）全程存活，两段循环都在它旁边跑，顺带验证实例级关停互不影响。
+
+口径：
+
+- `summary.<phase>.<指标>` 给 `first` / `last` / `min` / `max` 与
+  `slope_per_round`（最小二乘，跳过前 1/5 轮以避开冷启动台阶）。只看斜率会
+  漏掉"先涨后回"，四个数一起看；
+- `cpu_ms` 是**每轮增量**，不是累计 CPU 时间——累计值求斜率没有意义；
+- 送达少于发送（`received < sent`）说明那一轮端点没跑起来：工具以非零退出码
+  失败，不把功能退化写进趋势里当噪声；
+- 一轮的 `create_ms` 含节点与全部端点；`instances` 段还含 `Runtime::Create`
+  与关停，所以它明显大于 `endpoints` 段。
+
+读法：**线程数与句柄数**是泄漏的主判据（进程级计数，不受分配器影响）；RSS
+会把分配器的驻留算进来，短程线性增长常见于堆未归还，判断泄漏要看它是否
+持续线性、以及线程/句柄是否同步增长。
+
 ## 3. 口径
 
 发布与订阅两侧分开统计，不把"本地接受"当成"对端收到"：
@@ -110,7 +144,7 @@ python scripts/bench_cross.py build/firefly_bench_pubsub build/firefly_bench_rpc
 - **`accepted` 等于 `sent` 不代表送达。** 实测中不限速时 `Write` 全部返回 `kAccepted`，而订阅者只收到一成左右——丢弃发生在接收/投递侧，这与 [known-gaps.md](../architecture/known-gaps.md) G8（没有背压）一致。报告要同时给出 `sent` 与 `received`，只报其中一个会误导。
 - **延迟只在同机可比。** `BenchMessage.sent_ns` 是发送侧 `steady_clock`，跨机时钟不可比，因此跨进程/跨机场景不得把延迟纳入结论。打开 `--latency` 时报告里会写明额外锁开销。
 
-资源快照在采样窗口前后各取一次（`resources.before` / `resources.after`）：进程累计 CPU 时间、RSS、线程数、句柄数（POSIX 为打开的 fd 数）。反复启停场景看的是多次运行之间 `before` 的变化趋势，不是单次 `after - before`。
+资源快照在采样窗口前后各取一次（`resources.before` / `resources.after`）：进程累计 CPU 时间、RSS、线程数、句柄数（POSIX 为打开的 fd 数）。这两个快照只描述**单次运行**的增量；反复启停的趋势用 `firefly_bench_soak`，它每轮拆完端点后各取一次，逐轮比较。
 
 RPC 的口径：
 
@@ -138,6 +172,7 @@ python scripts/bench_baseline.py \
     --pubsub build-release/firefly_bench_pubsub \
     --rpc build-release/firefly_bench_rpc \
     --scaling build-release/firefly_bench_scaling \
+    --soak build-release/firefly_bench_soak \
     --out bench-out/2026-12-10-windows --rounds 3 --with-cross scripts/bench_cross.py
 ```
 
@@ -163,11 +198,26 @@ bench-out/summary-rpc.csv / summary-rpc.md  RPC：成功率、QPS 与延迟分�
 - RPC：`clients ∈ {1, 4}` × `size ∈ {64, 1024}`，外加一组 `--restart`。重启场景单独成行：
   成功率的含义与稳态不同，不放到同一条曲线里比较；
 - 扩展性：`counts = 1,2,4,8` × `slow_ratio ∈ {0, 0.5}`；
-- 跨进程：Pub/Sub 四组（含慢订阅者）+ RPC 三组。
+- 跨进程：Pub/Sub 四组（含慢订阅者）+ RPC 三组；
+- 启停 soak：每轮末尾跑一次 `--rounds 100 --endpoints 4`，`baseline.md` 里给出
+  「段 / 指标 × 轮次」的斜率对照表。soak 的"重复"维度是轮次而不是三轮重测，
+  所以它不进 `baseline.csv`（那里每行是一个吞吐场景）。
 
 留档要求：**同一台机器、Release、至少三轮**。`bench_baseline.py` 把三轮、四类
-矩阵一次跑完；结果目录整份提交或作为 CI 产物保存，commit 号在每份 JSON 里。
-跨机器对比没有意义：绝对数字随 CPU、内核调度与构建类型变化。
+矩阵与启停 soak 一次跑完；结果目录整份提交或作为 CI 产物保存，commit 号在每份
+JSON 里。跨机器对比没有意义：绝对数字随 CPU、内核调度与构建类型变化。
+
+单独跑 soak（不跑矩阵）时，一条 200 轮的长跑本身就够，同一台机器上跑两次看
+`slope_per_round` 是否可重复即可：
+
+```bash
+RUN="build-release/firefly_bench_soak --rounds 200 --endpoints 4"
+$RUN --json bench-out/soak/endpoints-1.json 2>/dev/null
+$RUN --json bench-out/soak/endpoints-2.json 2>/dev/null
+```
+
+已留档的实测见 [../../../bench-out/2026-12-14-soak/README.md](../../bench-out/2026-12-14-soak/README.md)
+（Release/NNG 与内存后端各两段 200 轮）。
 
 ## 5. CI
 
@@ -177,19 +227,23 @@ Windows 与 Linux 系统包两个作业在配置时打开 `-DFIREFLY_BUILD_BENCH
 - `env` 关键字段非空，`params.rate` 与输入一致；
 - `sent`、`accepted`、`received` 均大于 0；
 - 每个订阅者的序号不倒退，`resources.after.valid` 为真；
-- 扩展性工具：`points` 数量与 `--counts` 一致，每个点的 `sent`、`window_s` 非零。
+- 扩展性工具：`points` 数量与 `--counts` 一致，每个点的 `sent`、`window_s` 非零；
+- soak 工具：`rounds` 数量与 `--rounds` 一致（两段各一半）、每轮
+  `resources_valid` 为真且 `threads`、`rss_bytes` 非零、`received >= sent`、
+  `summary` 两段都带 `slope_per_round`。
 
 ## 6. 当前边界
 
 已交付：同进程 Pub/Sub 与 RPC、跨进程 Pub/Sub 与 RPC、订阅者数量/慢订阅者
-曲线、三轮基线汇总。
+曲线、端点与实例反复启停的资源趋势、三轮基线汇总。
 
 仍然不做或不做承诺的部分：
 
 - **跨机对比**：`sent_ns` 只在同机可比，跨机只能比吞吐，不能比延迟；
-- **服务反复启停后的资源趋势**：`--restart` 只验证恢复，要趋势得自己在外层
-  循环调用并记录 `resources.before` 的变化；
-- **阈值门禁**：CI 只跑结构 smoke，不设吞吐/延迟阈值——绝对数字随机器变化，
+- **RSS 的泄漏判定**：soak 的 `rss_bytes` 含分配器驻留，短程线性增长不等于
+  泄漏；以线程数与句柄数为主判据，RSS 看是否持续线性。趋势本身也没有阈值门禁，
+  超出预期幅度时人工复核；
+- **阈值门禁**：CI 只跑结构 smoke，不设吞吐/延迟/资源阈值——绝对数字随机器变化，
   写死阈值只会制造随机红灯；
 - **启用与关闭基准的构建路径对比**：两条路径各自都有 CI 覆盖（开基准的作业
   与默认构建），但没有专门的对照报告。
