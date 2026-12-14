@@ -33,6 +33,12 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "bench_messages.pb.h"
 #include "bench_support.h"
 #include "firefly/firefly.h"
@@ -51,10 +57,37 @@ using firefly::bench::SampleResources;
 using firefly::bench::SteadyNowNs;
 using Clock = std::chrono::steady_clock;
 
-// 两个固定域名：派生端口在 38xxx 段，与测试用的 37xxx 不重叠。轮次之间沿用
-// 同一个实例域名，才能反复验证"关停后端口能被下一个实例重新绑上"。
-constexpr char kPeerDomain[] = "firefly-bench-soak-a";
-constexpr char kCycleDomain[] = "firefly-bench-soak-b";
+// 域名带进程 ID 后缀：派生端口随域走，上一个 soak 进程放下的端口不会再被
+// 下一个进程撞上。域内语义不变——同一个进程里的所有轮次仍用同一个域名、
+// 同一对端口，"关停后端口能被下一个实例重新绑上"照样验证。
+//
+// 改名前是固定的 -a/-b 两个域名。bench_baseline 每轮起一个 soak 进程，Linux
+// 上第三次在 endpoints 第 1 轮就红了：注册中心的 rep listen 报 EADDRINUSE
+// （端口还挂在上一进程的监听上），于是转从实例去 dial，而那个"主实例"已经
+// 不在，dial 拿到 Connection refused，CreateReader 直接返回 kTransport。
+// 跨进程重启的端口竞争属于 2.1 的选主/重启用例，不该混进资源趋势的测量里。
+int ProcessId() {
+#ifdef _WIN32
+  return _getpid();
+#else
+  return static_cast<int>(::getpid());
+#endif
+}
+
+std::string DomainWithPid(const char* base) {
+  return std::string(base) + "-" + std::to_string(ProcessId());
+}
+
+// 懒初始化：第一次用到时才取 pid，main 里也不再需要显式赋值。
+const std::string& PeerDomain() {
+  static const std::string value = DomainWithPid("firefly-bench-soak-a");
+  return value;
+}
+
+const std::string& CycleDomain() {
+  static const std::string value = DomainWithPid("firefly-bench-soak-b");
+  return value;
+}
 
 struct Options {
   std::string phase = "both";  // both / endpoints / instances
@@ -325,7 +358,7 @@ bool MakePeer(firefly::RuntimeOptions options, std::shared_ptr<firefly::Runtime>
 }
 
 // 固定域 + 排空预算的选项：循环里每轮都用同一份，端口因此也固定。
-firefly::RuntimeOptions OptionsFor(const char* domain, int drain_ms) {
+firefly::RuntimeOptions OptionsFor(const std::string& domain, int drain_ms) {
   firefly::RuntimeOptions options;
   options.domain = domain;
   options.drain_budget = std::chrono::milliseconds(drain_ms);
@@ -352,7 +385,7 @@ bool RunInstanceRound(const Options& opt, int round, RoundSample* sample,
 
   const auto create_start = Clock::now();
   std::shared_ptr<firefly::Runtime> rt;
-  if (!MakePeer(OptionsFor(kCycleDomain, opt.drain_ms), &rt, error)) return false;
+  if (!MakePeer(OptionsFor(CycleDomain(), opt.drain_ms), &rt, error)) return false;
   RoundSample exchange;
   if (!Exchange(*rt, opt, &exchange, error)) return false;
   sample->create_ms = MsSince(create_start);  // 实例 + 端点
@@ -491,8 +524,8 @@ std::string BuildJson(const Options& opt, const BenchEnv& env,
       << ",\"messages\":" << opt.messages
       << ",\"size\":" << opt.size
       << ",\"drain_ms\":" << opt.drain_ms
-      << ",\"peer_domain\":" << JsonString(kPeerDomain)
-      << ",\"cycle_domain\":" << JsonString(kCycleDomain)
+      << ",\"peer_domain\":" << JsonString(PeerDomain())
+      << ",\"cycle_domain\":" << JsonString(CycleDomain())
       << '}';
   out << ",\"rounds\":[";
   for (std::size_t i = 0; i < rounds.size(); ++i) {
@@ -541,7 +574,7 @@ int main(int argc, char** argv) {
   // 旁观实例：全程存活，两段循环都在它旁边跑，顺带验证实例级关停互不影响。
   std::string error;
   std::shared_ptr<firefly::Runtime> peer;
-  if (!MakePeer(OptionsFor(kPeerDomain, opt.drain_ms), &peer, &error)) {
+  if (!MakePeer(OptionsFor(PeerDomain(), opt.drain_ms), &peer, &error)) {
     std::fprintf(stderr, "create peer runtime failed: %s\n", error.c_str());
     return 3;
   }
