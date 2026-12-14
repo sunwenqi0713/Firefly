@@ -117,6 +117,11 @@ struct ClientCore final : ClientHandle {
     // 仅当析构发生在 I/O 线程内（兑现回调释放最后引用）时无法 join 自身。
     if (io_thread_.joinable()) io_thread_.detach();
     if (expiry_thread_.joinable()) expiry_thread_.detach();
+    // 正常销毁时摘掉实例上的登记，避免反复建拆客户端堆积端点条目。
+    if (state && hook_token_ != 0) {
+      state->UnregisterEndpoint(hook_token_);
+      hook_token_ = 0;
+    }
   }
 
   void StartIo() {
@@ -382,6 +387,8 @@ struct ClientCore final : ClientHandle {
   std::shared_ptr<IRegistry> registry;
   // 所属实例：新请求的门控与关停阶段都看它。
   std::shared_ptr<InstanceState> state;
+  // 实例上的端点登记令牌（0 = 未登记或已注销）。
+  InstanceState::RegistrationToken hook_token_ = 0;
   // 数据面后端标识：发现查询与就绪判定都按它过滤，避免连到不兼容后端。
   std::string backend_;
 
@@ -433,7 +440,7 @@ Result<std::shared_ptr<ClientHandle>> CreateClientCore(
   // 实例关停：两段都只是"停止接单"，不 join——I/O 线程由适配器 Close 唤醒
   // 后自行退出，迟到的兑现由请求状态机丢弃。
   std::weak_ptr<ClientCore> weak = core;
-  state->RegisterEndpoint(
+  core->hook_token_ = state->RegisterEndpoint(
       std::weak_ptr<void>(core),
       InstanceState::EndpointHooks{
           [weak]() {

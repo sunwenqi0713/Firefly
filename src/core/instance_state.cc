@@ -190,10 +190,31 @@ bool InstanceState::HasNode(const std::string& name) const {
   return std::find(nodes_.begin(), nodes_.end(), name) != nodes_.end();
 }
 
-void InstanceState::RegisterEndpoint(std::weak_ptr<void> owner,
-                                     EndpointHooks hooks) {
+InstanceState::RegistrationToken InstanceState::RegisterEndpoint(
+    std::weak_ptr<void> owner, EndpointHooks hooks) {
   std::lock_guard<std::mutex> lock(endpoints_mutex_);
-  endpoints_.push_back(EndpointEntry{std::move(owner), std::move(hooks)});
+  const RegistrationToken token = ++next_endpoint_token_;
+  endpoints_.push_back(EndpointEntry{token, std::move(owner), std::move(hooks)});
+  // 兜底清扫：正常路径由 UnregisterEndpoint 即时回收，只有"token 没交回来"的
+  // 异常路径会留下条目。按 256 的倍数触发，摊到每次登记是常数开销。
+  if (endpoints_.size() >= 256 && endpoints_.size() % 256 == 0) {
+    endpoints_.erase(
+        std::remove_if(endpoints_.begin(), endpoints_.end(),
+                       [](const EndpointEntry& entry) {
+                         return entry.owner.expired();
+                       }),
+        endpoints_.end());
+  }
+  return token;
+}
+
+void InstanceState::UnregisterEndpoint(RegistrationToken token) {
+  if (token == 0) return;
+  std::lock_guard<std::mutex> lock(endpoints_mutex_);
+  const auto it = std::find_if(
+      endpoints_.begin(), endpoints_.end(),
+      [token](const EndpointEntry& entry) { return entry.token == token; });
+  if (it != endpoints_.end()) endpoints_.erase(it);
 }
 
 void InstanceState::StopEndpoints() {
@@ -232,11 +253,30 @@ void InstanceState::ShutdownEndpoints() {
   }
 }
 
-void InstanceState::RegisterCallbackWaiter(
+InstanceState::RegistrationToken InstanceState::RegisterCallbackWaiter(
     std::weak_ptr<void> owner, std::function<void(InstanceDeadline)> wait,
     bool drainable) {
   std::lock_guard<std::mutex> lock(waiters_mutex_);
-  waiters_.push_back(WaiterEntry{std::move(owner), std::move(wait), drainable});
+  const RegistrationToken token = ++next_waiter_token_;
+  waiters_.push_back(
+      WaiterEntry{token, std::move(owner), std::move(wait), drainable});
+  if (waiters_.size() >= 256 && waiters_.size() % 256 == 0) {
+    waiters_.erase(std::remove_if(waiters_.begin(), waiters_.end(),
+                                  [](const WaiterEntry& entry) {
+                                    return entry.owner.expired();
+                                  }),
+                   waiters_.end());
+  }
+  return token;
+}
+
+void InstanceState::UnregisterCallbackWaiter(RegistrationToken token) {
+  if (token == 0) return;
+  std::lock_guard<std::mutex> lock(waiters_mutex_);
+  const auto it = std::find_if(
+      waiters_.begin(), waiters_.end(),
+      [token](const WaiterEntry& entry) { return entry.token == token; });
+  if (it != waiters_.end()) waiters_.erase(it);
 }
 
 void InstanceState::WaitForDrainableCallbacks(InstanceDeadline deadline) {

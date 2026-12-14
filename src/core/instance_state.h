@@ -94,14 +94,21 @@ class InstanceState {
     std::function<void()> stop;
     std::function<void()> shutdown;
   };
-  void RegisterEndpoint(std::weak_ptr<void> owner, EndpointHooks hooks);
+  // 登记返回的令牌：端点在**正常销毁**时用它注销，条目不会留到下次关停。
+  // 长寿命实例反复建拆端点（动态通道、插件热插拔）时，这是唯一的回收时机。
+  using RegistrationToken = std::uint64_t;
+  RegistrationToken RegisterEndpoint(std::weak_ptr<void> owner,
+                                     EndpointHooks hooks);
+  // 幂等：令牌为 0 或已注销时什么也不做。
+  void UnregisterEndpoint(RegistrationToken token);
 
   // ---------------- 回调等待点 ----------------
   // wait 必须自己按截止时间返回，不得无限等待；drainable 表示「有调用方在等
   // 回复」（RPC handler），排空阶段只等这一类。
-  void RegisterCallbackWaiter(std::weak_ptr<void> owner,
-                              std::function<void(InstanceDeadline)> wait,
-                              bool drainable);
+  RegistrationToken RegisterCallbackWaiter(
+      std::weak_ptr<void> owner, std::function<void(InstanceDeadline)> wait,
+      bool drainable);
+  void UnregisterCallbackWaiter(RegistrationToken token);
   void WaitForDrainableCallbacks(InstanceDeadline deadline);
   void WaitForAllCallbacks(InstanceDeadline deadline);
 
@@ -147,19 +154,23 @@ class InstanceState {
   std::vector<std::string> nodes_;
 
   struct EndpointEntry {
+    RegistrationToken token = 0;
     std::weak_ptr<void> owner;
     EndpointHooks hooks;
   };
   mutable std::mutex endpoints_mutex_;
   std::vector<EndpointEntry> endpoints_;
+  RegistrationToken next_endpoint_token_ = 0;  // 受 endpoints_mutex_ 保护
 
   struct WaiterEntry {
+    RegistrationToken token = 0;
     std::weak_ptr<void> owner;
     std::function<void(InstanceDeadline)> wait;
     bool drainable = false;
   };
   mutable std::mutex waiters_mutex_;
   std::vector<WaiterEntry> waiters_;
+  RegistrationToken next_waiter_token_ = 0;  // 受 waiters_mutex_ 保护
 };
 
 // ---------------- 进程内活实例表 ----------------

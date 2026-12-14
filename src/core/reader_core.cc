@@ -30,6 +30,12 @@ struct ReaderCore final : ReaderHandle {
     // 兜底：仅当 core 在收线程内析构（回调触发停机且外部引用已全部释放）
     // 时线程仍 joinable 且无法 join 自身，detach 避免 terminate。
     if (recv_thread_.joinable()) recv_thread_.detach();
+    // 正常销毁时摘掉实例上的登记：不摘的话反复建拆订阅者会让端点条目与
+    // 回调等待点一直堆到下次关停。
+    if (state) {
+      if (hook_token_ != 0) state->UnregisterEndpoint(hook_token_);
+      if (waiter_token_ != 0) state->UnregisterCallbackWaiter(waiter_token_);
+    }
   }
 
   // 登记到实例的等待点：实例排空时按截止时间等待订阅回调返回。
@@ -37,7 +43,7 @@ struct ReaderCore final : ReaderHandle {
   void RegisterWaiter(const std::shared_ptr<ReaderCore>& self) {
     if (!state) return;
     std::weak_ptr<ReaderCore> weak(self);
-    state->RegisterCallbackWaiter(
+    waiter_token_ = state->RegisterCallbackWaiter(
         std::weak_ptr<void>(self),
         [weak](InstanceDeadline deadline) {
           if (auto locked = weak.lock()) locked->WaitForCallbacksUntil(deadline);
@@ -200,6 +206,9 @@ struct ReaderCore final : ReaderHandle {
   std::shared_ptr<IRegistry> registry;
   // 所属实例：关停阶段门控与回调等待点都用它。
   std::shared_ptr<InstanceState> state;
+  // 实例上的登记令牌（0 = 未登记或已注销）。
+  InstanceState::RegistrationToken hook_token_ = 0;
+  InstanceState::RegistrationToken waiter_token_ = 0;
   // 数据面后端标识：注册打标与 Watch/Has 过滤都用它（见 G2 契约）。
   std::string backend_;
   OnBytesFunc on_bytes;
@@ -316,7 +325,7 @@ Result<std::shared_ptr<ReaderHandle>> CreateReaderCore(
   core->RegisterWaiter(core);
   // 实例关停：先停止接收（不 join），清理由收线程退出时完成。排空阶段不等
   // 订阅回调——它没有等待方，为它延长关停只会拖慢别人的退场。
-  state->RegisterEndpoint(
+  core->hook_token_ = state->RegisterEndpoint(
       std::weak_ptr<void>(core),
       InstanceState::EndpointHooks{
           [weak]() {

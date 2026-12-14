@@ -24,6 +24,12 @@ struct WriterCore final : WriterHandle {
       registry->Unregister(record_id_);
       record_id_ = 0;
     }
+    // 正常销毁时把实例里的端点条目摘掉：否则每次建拆端点都会在实例上留下
+    // 一份 std::function 壳子，直到下次关停才回收。
+    if (state && hook_token_ != 0) {
+      state->UnregisterEndpoint(hook_token_);
+      hook_token_ = 0;
+    }
   }
 
   // 实例关停开始：停止受理写入。Write 之后返回 kTransportError。
@@ -50,6 +56,8 @@ struct WriterCore final : WriterHandle {
   std::unique_ptr<Publisher> publisher;
   std::shared_ptr<IRegistry> registry;
   std::shared_ptr<InstanceState> state;
+  // 实例里的端点条目令牌；正常析构时用它注销（0 = 未登记或已注销）。
+  InstanceState::RegistrationToken hook_token_ = 0;
   std::atomic<bool> closed_{false};
   std::atomic<std::uint64_t> sent{0};
   std::atomic<std::uint64_t> dropped{0};
@@ -121,7 +129,7 @@ Result<std::shared_ptr<WriterHandle>> CreateWriterCore(
   FY_INFO("writer[%s] ok at %s", config.channel_name.c_str(), core->url.c_str());
   // 实例关停时先停止受理，排空后再注销并释放发现资源。
   std::weak_ptr<WriterCore> weak = core;
-  state->RegisterEndpoint(
+  core->hook_token_ = state->RegisterEndpoint(
       std::weak_ptr<void>(core),
       InstanceState::EndpointHooks{
           [weak]() {

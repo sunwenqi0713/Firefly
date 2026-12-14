@@ -30,13 +30,18 @@ struct ServiceCore final : ServiceHandle {
     // 全部释放）时线程仍 joinable 且无法 join 自身，detach 避免 terminate。
     // 正常路径 Shutdown 已 join，joinable 为 false，不会走到这里。
     if (worker_.joinable()) worker_.detach();
+    // 正常销毁时摘掉实例上的登记，避免反复建拆服务堆积条目与等待点。
+    if (state) {
+      if (hook_token_ != 0) state->UnregisterEndpoint(hook_token_);
+      if (waiter_token_ != 0) state->UnregisterCallbackWaiter(waiter_token_);
+    }
   }
 
   void RegisterWaiter(const std::shared_ptr<ServiceCore>& self) {
     if (!state) return;
     std::weak_ptr<ServiceCore> weak(self);
     // drainable：handler 有调用方在等回复，排空阶段要等它跑完。
-    state->RegisterCallbackWaiter(
+    waiter_token_ = state->RegisterCallbackWaiter(
         std::weak_ptr<void>(self),
         [weak](InstanceDeadline deadline) {
           if (auto locked = weak.lock()) locked->WaitForCallbacksUntil(deadline);
@@ -208,6 +213,9 @@ struct ServiceCore final : ServiceHandle {
   std::shared_ptr<IRegistry> registry;
   // 所属实例：关停阶段门控与回调等待点都用它。
   std::shared_ptr<InstanceState> state;
+  // 实例上的登记令牌（0 = 未登记或已注销）。
+  InstanceState::RegistrationToken hook_token_ = 0;
+  InstanceState::RegistrationToken waiter_token_ = 0;
   // 数据面后端标识：注册打标用（见 G2 契约）。
   std::string backend_;
   EndpointRecordId record_id_ = 0;
@@ -301,7 +309,7 @@ Result<std::shared_ptr<ServiceHandle>> CreateServiceCore(
   rollback.committed = true;
   core->RegisterWaiter(core);
   // 实例关停的两段：先停止接单（保持响应路径可用），排空结束后关端点并注销。
-  state->RegisterEndpoint(
+  core->hook_token_ = state->RegisterEndpoint(
       std::weak_ptr<void>(core),
       InstanceState::EndpointHooks{
           [weak]() {
