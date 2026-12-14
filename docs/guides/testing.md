@@ -107,16 +107,73 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 的 `find_package` 消费）。消费者工程自身断言 `INTERFACE_COMPILE_FEATURES` 含
 `cxx_std_17`，`BUILD_TESTING=OFF` 时断言 CMakeCache 无 `PROTOC_EXE` 且注册测试数为 0。
 
-## 8. sanitizer 与基线作业
+## 8. sanitizer 门禁与基线作业
 
 | 作业 | 内容 | 是否阻断 |
 | --- | --- | --- |
 | `windows-msvc` / `linux-vcpkg` / `linux-system` | ON 与 OFF 两套构建 + 全量 CTest + 安装门禁 | 阻断 |
-| `linux-sanitizers` | ASan + UBSan，内存后端全量 | `continue-on-error`（基线采集） |
-| `linux-tsan` | TSan，内存后端 + 回调/并发/关停子集（`callback|concurrency|shutdown|duplicate|clear_wait|creation_failure|write_status|request_cancel`） | `continue-on-error`（基线采集） |
+| `linux-sanitizers` | ASan + UBSan，内存后端全量（含泄漏检出） | 阻断 |
+| `linux-tsan` | TSan，内存后端全量（OFF 构建注册的全部用例，单线程跑） | 阻断 |
 | `bench-baseline` | Release + 三轮矩阵（含跨进程），产物上传 | 手动触发，不阻断 |
 
-两条 sanitizer 作业都只是**采集**：抑制项必须由本项目的复现与依赖版本证明，不接受"为了绿而 suppress"。TSan 的用例范围刻意收窄——NNG 的线程模型由 ASan 与跨进程用例覆盖，把它拉进 TSan 首错会淹没在依赖噪音里。
+两条 sanitizer 作业的判定有三层，缺一层就会出现「作业绿着、报告在 artifact 里躺着」：
+
+1. `halt_on_error=1`：第一条报告即中止该用例，退出码非零。基线阶段用的
+   `halt_on_error=0` 只适合「一次收集全部清单」，不适合门禁。
+2. `-fno-sanitize-recover=all`（ASan 作业）：编译期即禁止从 UB 检查中恢复，
+   环境变量被改回 recover 也不影响判定。TSan 没有可恢复检查，不加这条。
+3. `scripts/check_sanitizer_log.sh <ctest 日志>`：扫 `ctest` 日志里的报告行。
+   退出码在这里不可靠——跨进程用例的 Python 驱动自己判定子进程结果、测试框架
+   可能把 abort 记成断言失败再正常退出，都可能把红变成绿。日志里的
+   `ERROR: AddressSanitizer` / `runtime error:` / `WARNING: ThreadSanitizer`
+   才是事实。
+
+作业还会断言构建图（`build.ninja` 与 `CMakeFiles/rules.ninja`，标志对全部目标
+一致时 CMake 会把 `FLAGS` 下沉到后者）里确实有 `-fsanitize=address` /
+`-fsanitize=thread`：标志没传进构建图时，门禁会全绿但什么都没检查。
+
+**本地复现**（与 CI 同一套参数）：
+
+```bash
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DFIREFLY_WITH_NNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE \
+    -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+cmake --build build-asan --parallel
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:print_stacktrace=1 \
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+    ctest --test-dir build-asan --output-on-failure -j 2 --timeout 300 2>&1 | tee ctest-asan.log
+bash scripts/check_sanitizer_log.sh ctest-asan.log
+```
+
+TSan 同样跑全量，测完前先数一遍注册用例（Linux OFF 构建当前 30 个，见下）：
+
+```bash
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DFIREFLY_WITH_NNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE \
+    -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -O1" \
+    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+cmake --build build-tsan --parallel
+ctest --test-dir build-tsan -N | grep -cE '^ *Test +#[0-9]+'    # 应为 30
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+    ctest --test-dir build-tsan --output-on-failure -j 1 --timeout 300 2>&1 | tee ctest-tsan.log
+bash scripts/check_sanitizer_log.sh ctest-tsan.log
+```
+
+**范围与抑制项。** 两条 sanitizer 作业都跑内存后端全量：OFF 构建的用例集就是
+「Core + 内存后端」能跑到的一切（`backend_contract_nng`、`cross_*`、registry 选主
+与对账这些只在 NNG 下注册），所以全量是这条构建路径的自然边界，不是挑选。NNG 是
+未插桩的 C 依赖，它的线程模型由 `linux-vcpkg` 与跨进程用例覆盖，拉进来只会让首错
+淹没在依赖噪音里。
+
+TSan 单线程跑：sanitizer 的判定依赖 happens-before 图，`-j` 只省墙钟时间，而并发
+用例本身已慢一档，`-j2` 的额外负载会给带 deadline 的用例（RPC 时限、等待服务就绪）
+多加一个偶发红源。注册用例数被断言过下限（28）：配置期漏注册时，门禁会「全绿但只
+跑了一部分」。
+
+抑制项必须由本项目的复现与依赖版本证明，不接受"为了绿而 suppress"；确认属于依赖
+噪声的，登记 [known-gaps.md](../architecture/known-gaps.md) 并把复现写进用例注释，
+而不是只在 CI 里关掉。
 
 基线作业只跑结构 smoke 与固定矩阵，不设吞吐/延迟阈值；口径见 [benchmarks.md](benchmarks.md)。
 
@@ -145,6 +202,8 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
 | 跨进程用例偶发缺 `*_OK` | 是否 `-j6` 高负载（EV1）；单跑 `-R '^cross_'` 复现 |
 | 回调用例偶发失败且日志显示回调没进入 | 单次 `Write` 可能落在订阅握手之前被丢弃（EV5 相关）；用「观察到达再退出」的重发，不要加 sleep |
 | TSan 报竞态 | 先看是否本项目的无锁计数/回调派发，再看依赖；确认后登记 known-gaps，不 suppress |
+| sanitizer 作业红，但 ctest 汇总里没有失败用例 | 先看「扫描 sanitizer 报告」那步的输出：报告可能来自被驱动忽略的子进程；按里面的 `file:line` 去 artifact 取完整栈 |
+| sanitizer 作业在「配置 + 构建」就失败，报没有 `-fsanitize=*` | `CMAKE_CXX_FLAGS` 被预设或缓存覆盖；删该构建目录重配 |
 | 发现相关用例串扰 | 是否漏了 `RESOURCE_LOCK firefly_registry_port` |
 | 公共头泄漏后端符号 | `python tools/check_no_leak.py` |
 | 改了项目头但对象没重编译 | `bash scripts/check_header_deps.sh <build>`；确认 `VSLANG=1033` 且构建在 MSVC 环境中 |

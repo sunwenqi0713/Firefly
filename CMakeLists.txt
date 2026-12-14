@@ -531,6 +531,9 @@ target_link_libraries(firefly_pubsub_example PRIVATE firefly test_messages)
 add_executable(firefly_rpc_example examples/rpc_calculator.cpp)
 target_link_libraries(firefly_rpc_example PRIVATE firefly test_messages)
 
+add_executable(firefly_runtime_example examples/runtime_domain.cpp)
+target_link_libraries(firefly_runtime_example PRIVATE firefly test_messages)
+
 endif()  # BUILD_TESTING
 
 # ---------------- 基准工具（FIREFLY_BUILD_BENCHMARKS=ON） ----------------

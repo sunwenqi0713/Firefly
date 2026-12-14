@@ -23,7 +23,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-./build/firefly_pubsub_example && ./build/firefly_rpc_example
+./build/firefly_pubsub_example && ./build/firefly_rpc_example && \
+  ./build/firefly_runtime_example
 ```
 
 **Windows**（VS Developer PowerShell，使用 Ninja）

@@ -77,7 +77,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 | 开关 | 默认 | ON | OFF |
 | --- | --- | --- | --- |
 | `FIREFLY_WITH_NNG` | `ON` | `find_package(nng CONFIG REQUIRED)`，构建 `firefly_nng*`，默认注入 NNG | **不调用** `find_package(nng)`；默认注入内存后端；跳过直接依赖 NNG 的测试与示例 |
-| `BUILD_TESTING` | `ON` | 生成测试、契约用例与两个示例（示例复用 `tests/support` 的 proto） | **不查找 `protoc`**，不生成 `test_messages`、测试与示例，只产出 `firefly` / `firefly_core` / `firefly_nng` 三个库 |
+| `BUILD_TESTING` | `ON` | 生成测试、契约用例与三个示例（示例复用 `tests/support` 的 proto） | **不查找 `protoc`**，不生成 `test_messages`、测试与示例，只产出 `firefly` / `firefly_core` / `firefly_nng` 三个库 |
 | `FIREFLY_BUILD_BENCHMARKS` | `OFF` | 生成 `firefly_bench_*` 与独立的 `bench_messages`；开启时会查找 `protoc`。`BUILD_TESTING` 同时开启时注册 `bench_smoke` | 不生成任何基准目标，也不查找 `protoc`（除非 `BUILD_TESTING=ON`）。详见 [benchmarks.md](benchmarks.md) |
 
 配置日志必须出现对应一行，这是排查「链接到了预期后端之外的东西」的第一判据：
@@ -229,7 +229,7 @@ bash scripts/verify.sh
 - [ ] OFF 跳过 `find_package(nng)`，配置日志为 `DISABLED`。
 - [ ] 无 NNG 环境完成配置、构建、链接与测试（独立前缀中无 `*nng*`）。
 - [ ] 同一套上层调用在 NNG / 内存两种组装下通过同一套契约测试。
-- [ ] `ctest -j6` 连续两轮稳定；两个示例退出码 0。
+- [ ] `ctest -j6` 连续两轮稳定；三个示例（`firefly_pubsub_example`、`firefly_rpc_example`、`firefly_runtime_example`）退出码 0。
 - [ ] 公共 API 签名、FFRP 帧、发现文本协议、payload 格式均未变。
 - [ ] `-DBUILD_TESTING=OFF` 的配置不查找 `protoc`，`ctest -N` 为 0 个用例。
 - [ ] `cmake --install` 产出头、三个库与包配置，独立工程 `find_package(firefly CONFIG)` 能构建并运行（`scripts/check_install.sh`）。
@@ -272,10 +272,16 @@ CONFIG，缺 `protobuf::libprotobuf` 时回退 MODULE（发行版开发包）；
 | `windows-msvc` | MSVC + vcpkg：ON 配置/构建、依赖探针、全量测试、OFF 构建/测试、安装消费 | 是 |
 | `linux-vcpkg` | Linux + vcpkg：ON/OFF 构建与测试、安装消费 | 是 |
 | `linux-system` | 只有 `libprotobuf-dev` + `libnng-dev`：验证 CONFIG → MODULE 回退与系统 NNG 包 | 是 |
-| `linux-sanitizers` | ASan + UBSan（OFF 后端），先采集基线 | 否（`continue-on-error`） |
+| `linux-sanitizers` | ASan + UBSan，内存后端全量 | 是 |
+| `linux-tsan` | TSan，内存后端全量（OFF 构建注册的全部用例） | 是 |
 
-失败时保留 `ctest-*.log`、`configure-*.log` 与跨进程输出为构建产物。sanitizer
-作业在基线稳定前不阻断；纳入门禁前必须先去掉 `continue-on-error`。
+失败时保留 `ctest-*.log`、`configure-*.log` 与跨进程输出为构建产物。两个
+sanitizer 作业的判定是**退出码 + 日志扫描**（`scripts/check_sanitizer_log.sh`）：
+`halt_on_error=1` 让第一条报告就中止用例，日志扫描兜住「子进程崩溃被驱动忽略」
+这类退出码不可靠的情况。抑制项与 `continue-on-error` 都不作为变绿手段——真出现
+依赖级噪声时，先给出本项目的复现与依赖版本，再登记到
+[known-gaps.md](../architecture/known-gaps.md)，判定口径见
+[testing.md](testing.md) §8。
 
 ## 13. API 文档生成
 

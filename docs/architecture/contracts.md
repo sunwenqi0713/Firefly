@@ -40,6 +40,8 @@
 - **编程接口不级联，信号级联**：`Runtime::Shutdown()` 与 `Clear()` 只收敛目标实例（`Clear()` 收敛默认域实例），进程标志与别的实例不受影响。进程级信号是「进程要走」，因此级联驱动全部活实例，并且共享同一绝对截止时间，总耗时约等于最慢的那个 handler 而不是实例数 × 预算。
 - **存活句柄的确定答案**：实例关停后 `Writer::Write()` 返回 `kTransportError`（先判关停再判有无订阅者）、`Client::SendRequest()` 与全部 `Create*` 返回 `kNotReady`、`Reader` 回调不再派发。
 
+最小使用示例见 [`examples/runtime_domain.cpp`](../../examples/runtime_domain.cpp)：两个域各一个实例（关停互不影响）、同域两实例的预算内排空、以及关停后存活句柄的返回码。
+
 ## 3. 并发与执行位置
 
 | 执行位置 | 约束 |

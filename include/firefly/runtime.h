@@ -23,6 +23,7 @@
 /// @endcode
 ///
 /// @sa docs/decisions/0010-instance-scoped-runtime-domains-and-drain.md
+/// @sa examples/runtime_domain.cpp（多域独立关停、预算内排空、存活句柄返回码）
 
 #include <chrono>
 #include <memory>
