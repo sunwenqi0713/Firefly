@@ -2,13 +2,16 @@ name: ci
 
 # 构建、安装与运行门禁（第一批 1.4）。
 # 三个平台作业共用同一套 CMake 入口；失败时保留 CTest 日志与跨进程输出。
-# sanitizer 作业目前只做基线采集（continue-on-error），稳定后再纳入阻断。
+# 两个 sanitizer 作业是阻断门禁：判定 = 用例退出码 + 日志扫描（见
+# scripts/check_sanitizer_log.sh）。抑制项必须由本项目的复现与依赖版本证明，
+# 不允许「为了让流水变绿」加 suppression 或关掉 halt_on_error。
 #
 # 超时口径：ctest 的 TIMEOUT property 优先于命令行 --timeout，所以下面统一加
 # --timeout 只影响未设 property 的用例（9 个跨进程用例仍是 TIMEOUT 180）。
 # 主作业 120s：本地实测最慢的非跨进程用例 8s、跨进程 15s，留 8 倍以上余量；
 # 原先的 300s 会让每个卡死用例白等 5 分钟，一轮下来拖掉 20 分钟才看到清单。
-# sanitizer 用 600s，因为 ASan/TSan 本身慢数倍，压太紧会把「跑得慢」误报成失败。
+# sanitizer 用 300s，比主作业宽（ASan/TSan 本身慢数倍，压太紧会把「跑得慢」
+# 误报成失败），但不再是基线阶段的 600s：一条真挂死会白等 10 分钟。
 # 作业级 timeout-minutes 另设，因为用例超时管不住构建阶段挂死，只有作业上限
 # 能把默认 6 小时降下来。
 
@@ -274,17 +277,21 @@ jobs:
           if-no-files-found: ignore
 
   linux-sanitizers:
-    # 基线采集：先记录 ASan + UBSan 的现有失败，稳定后再去掉 continue-on-error。
-    name: Linux / ASan + UBSan（基线）
+    # 阻断门禁：ASan + UBSan 跑内存后端全量。选内存后端是因为依赖都是插桩可见的
+    # 头/库，报告能落到本项目代码上；NNG 是未插桩的 C 依赖，它的线程模型由
+    # linux-vcpkg 作业与跨进程用例覆盖。
+    name: Linux / ASan + UBSan
     runs-on: ubuntu-24.04
-    continue-on-error: true
     timeout-minutes: 60
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      # 只隔离「越界/UB」：LeakSanitizer 在退出时会把依赖的全局单例报成泄漏，
-      # 混进来会让真实的越界报告淹没在噪声里；泄漏单独一轮再定 suppression。
-      ASAN_OPTIONS: detect_leaks=1:halt_on_error=0:abort_on_error=0:print_stacktrace=1
-      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=0
+      # halt_on_error 默认就是 1，显式写出来是因为这个值决定门禁形态：
+      # 一条报告即失败，而不是基线阶段那种「先跑完再收集清单」。
+      # 泄漏一并检出（detect_leaks=1）：关停路径的泄漏是真实缺陷，而这份用例
+      # 此前从未跑到测试阶段，没有「依赖级噪声」的经验值可作依据——真出现时
+      # 先给复现再登记，不在 CI 里关掉它。
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=0:print_stacktrace=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
     steps:
       - name: 检出
         uses: actions/checkout@v4
@@ -313,15 +320,43 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug \
             -DFIREFLY_WITH_NNG=OFF \
             -DCMAKE_DISABLE_FIND_PACKAGE_nng=TRUE \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" 2>&1 | tee configure-asan.log
           cmake --build build-asan --parallel 4 2>&1 | tee build-asan.log
+          # 标志没进构建图时，这个作业会全绿但什么都没检查。-fno-sanitize-recover=all
+          # 是编译期的兜底：即使环境变量被改回 recover，UB 也会当场中止。
+          # 两个 ninja 文件都查：标志对全部目标一致时 CMake 会把 FLAGS 下沉到
+          # CMakeFiles/rules.ninja，不一致时才内联进 build.ninja。
+          if ! grep -aqF -- '-fsanitize=address' \
+                 build-asan/build.ninja build-asan/CMakeFiles/rules.ninja 2>/dev/null; then
+            echo "::error::构建图里没有 -fsanitize=address，门禁会静默失效"
+            grep -ahE -m3 -- 'FLAGS = ' build-asan/build.ninja 2>/dev/null
+            exit 1
+          fi
 
       - name: 全量测试（ASan + UBSan）
+        # 600s 是基线阶段的值；改为门禁后一条真挂死会白等 10 分钟。本机 Debug
+        # 最慢的非跨进程用例 8s，300s 已是 37 倍余量，跨进程用例另有 180s 的
+        # TIMEOUT property（优先于 --timeout）。
         run: |
           set -o pipefail
-          ctest --test-dir build-asan --output-on-failure -j 2 --timeout 600 2>&1 | tee ctest-asan.log
+          ctest --test-dir build-asan --output-on-failure -j 2 --timeout 300 2>&1 | tee ctest-asan.log
+
+      - name: 扫描 sanitizer 报告
+        # 退出码之外的第二道网：子进程崩溃被驱动忽略、测试框架把 abort 记成断言
+        # 失败都能让红变绿，日志里的报告行才是事实。
+        if: always()
+        run: |
+          if [ ! -f ctest-asan.log ]; then
+            echo "没有测试日志（配置或构建先失败），跳过扫描"
+            exit 0
+          fi
+          bash scripts/check_sanitizer_log.sh ctest-asan.log
+
+      - name: 暴露首错
+        if: failure()
+        run: bash scripts/ci_annotate.sh configure-asan.log build-asan.log ctest-asan.log
 
       - name: 上传日志
         if: always()
@@ -335,18 +370,19 @@ jobs:
           if-no-files-found: ignore
 
   linux-tsan:
-    # TSan 基线：先记录现有数据竞争告警，稳定后再决定是否纳入阻断。
-    # 只跑内存后端 + 回调/并发/关停子集，NNG 的线程模型由 ASan 作业与
-    # 跨进程用例覆盖，混进来只会让首错淹没在依赖噪音里。
-    name: Linux / TSan（基线）
+    # 阻断门禁：TSan + 内存后端全量。OFF 构建的用例集就是「Core + 内存后端」能
+    # 跑到的一切（registry 选主、对账、跨进程这些只在 NNG 下注册），所以这里的
+    # 「全量」是这套构建能与不能的分界，不是刻意挑选。
+    # NNG 的线程模型由 ASan 作业与跨进程用例覆盖，把它拉进 TSan 只会让首错
+    # 淹没在未插桩依赖的噪音里。
+    name: Linux / TSan
     runs-on: ubuntu-24.04
-    continue-on-error: true
     timeout-minutes: 60
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      # 基线采集要「一次拿全清单」，所以不因首错中断；告警本身仍让用例非零退出，
-      # 由 continue-on-error 兜住，不至于让作业变绿而看不见。
-      TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1
+      # halt_on_error=1（默认值，显式写出）：一条竞态即失败，不攒清单。
+      # second_deadlock_stack=1 让死锁报告给出第二把锁的持有栈。
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
     steps:
       - name: 检出
         uses: actions/checkout@v4
@@ -376,13 +412,46 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -O1" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" 2>&1 | tee configure-tsan.log
           cmake --build build-tsan --parallel 4 2>&1 | tee build-tsan.log
+          # 标志没进构建图时，这个作业会全绿但什么都没检查。两个 ninja 文件都查：
+          # 标志对全部目标一致时 CMake 会把 FLAGS 下沉到 CMakeFiles/rules.ninja。
+          if ! grep -aqF -- '-fsanitize=thread' \
+                 build-tsan/build.ninja build-tsan/CMakeFiles/rules.ninja 2>/dev/null; then
+            echo "::error::构建图里没有 -fsanitize=thread，门禁会静默失效"
+            grep -ahE -m3 -- 'FLAGS = ' build-tsan/build.ninja 2>/dev/null
+            exit 1
+          fi
 
-      - name: 小范围用例（回调/并发/关停）
+      - name: 全量用例（内存后端）
+        # 单线程跑：TSan 的判定依赖 happens-before 图，-j 只省墙钟时间；而并发
+        # 用例本身已慢一档，-j2 的额外负载会给带 deadline 的用例（RPC 时限、等待
+        # 服务就绪）多加一个偶发红源。全量跑完在本机预计个位数分钟。
         run: |
           set -o pipefail
-          ctest --test-dir build-tsan --output-on-failure -j 1 --timeout 600 \
-            -R "callback|concurrency|shutdown|duplicate|clear_wait|creation_failure|write_status|request_cancel" \
-            2>&1 | tee ctest-tsan.log
+          # 用例被配置期悄悄漏注册时，门禁会「全绿但只跑了一部分」，先数一遍。
+          # Linux OFF 构建当前 30 个（与 Windows OFF 同为 30：POSIX 信号用例只在这里
+          # 注册，bench_smoke 在基准关闭时不注册，一进一出抵消），下限 28 留余量。
+          # 注意 ctest 会给一位数补空格（`Test  #1`），正则要吃掉多个空格。
+          count=$(ctest --test-dir build-tsan -N | grep -cE '^ *Test +#[0-9]+' || true)
+          count=${count:-0}
+          echo "注册用例数：$count"
+          if [ "$count" -lt 28 ]; then
+            echo "::error::TSan 构建只注册了 $count 个用例，门禁范围被意外缩小"
+            exit 1
+          fi
+          ctest --test-dir build-tsan --output-on-failure -j 1 --timeout 300 2>&1 | tee ctest-tsan.log
+
+      - name: 扫描 sanitizer 报告
+        if: always()
+        run: |
+          if [ ! -f ctest-tsan.log ]; then
+            echo "没有测试日志（配置或构建先失败），跳过扫描"
+            exit 0
+          fi
+          bash scripts/check_sanitizer_log.sh ctest-tsan.log
+
+      - name: 暴露首错
+        if: failure()
+        run: bash scripts/ci_annotate.sh configure-tsan.log build-tsan.log ctest-tsan.log
 
       - name: 上传日志
         if: always()
