@@ -1378,6 +1378,15 @@ bool Registry::StartAsFollowerLocked() {
   if (r != 0) {
     FY_ERROR("registry: req dial %s: %s", impl_->rep_url.c_str(),
              nng_strerror(r));
+    if (r == NNG_ECONNREFUSED) {
+      // 走到这里的前提是：本进程 listen 报了 address-in-use（否则不会当从
+      // 实例），而拨号又没人应答。也就是说占着端口的东西不是可用的主实例
+      // ——典型是上一个实例正在退出、或监听残留。启动路径刻意不重试：重试
+      // 会把"端口归属冲突"变成"偶发变慢"，反而更难查。
+      FY_ERROR("registry: %s is held but nobody answers; the holder is not a "
+               "live primary (previous instance still exiting?)",
+               impl_->rep_url.c_str());
+    }
     CloseSocket(impl_->req_sock_);
     return false;
   }

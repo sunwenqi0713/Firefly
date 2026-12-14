@@ -70,13 +70,22 @@ def main() -> int:
                     mode_b, started_b.returncode, ready_marker), file=sys.stderr)
                 return 1
             if time.monotonic() >= deadline:
-                print("run_interop_pair: {} never became ready".format(mode_b),
-                      file=sys.stderr)
+                # 卡住时把已收到的输出打出来：进程可能一直活着却始终不打 READY，
+                # 只报 "never became ready" 等于没有信息。先 kill 让 drain 线程
+                # 读到 EOF，再 join，最后 dump——顺序反了会漏掉尾部。
                 for proc in procs:
                     if proc is not None and proc.poll() is None:
                         proc.kill()
                 for thread in threads:
                     thread.join()
+                for index, chunk in enumerate(outputs):
+                    if index == 0 and procs[0] is None:
+                        continue
+                    print("----- {} output ({} bytes) -----".format(
+                        modes[index], len(chunk)), file=sys.stderr)
+                    sys.stderr.write(chunk.decode("utf-8", errors="replace"))
+                print("run_interop_pair: {} never became ready".format(mode_b),
+                      file=sys.stderr)
                 return 1
             ready_event.wait(0.05)
     started_a, thread_a = start(0)

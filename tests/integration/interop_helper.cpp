@@ -96,6 +96,15 @@ bool WaitRegistered(IRegistry* reg, RegistryKind kind, const std::string& name,
   return false;
 }
 
+// 阶段日志一律走 stderr，并立刻 flush。理由：stdout 接管道时是全缓冲，而 CI
+// 上进程可能卡在初始化里被外部 kill，READY 之前一行都没有——日志于是只剩
+// "never became ready"，分不清是卡在 Init、建节点还是建端点。驱动脚本把
+// stderr 合并进 stdout（stderr=subprocess.STDOUT），所以这行会进 ctest 日志。
+void Stage(const std::string& what) {
+  std::fprintf(stderr, "STAGE %s\n", what.c_str());
+  std::fflush(stderr);
+}
+
 int RecvRaw(nng_socket sock, std::string* out, int timeout_ms) {
   nng_setopt_ms(sock, NNG_OPT_RECVTIMEO, timeout_ms);
   void* data = nullptr;
@@ -164,8 +173,10 @@ int LegacyPub() {
 }
 
 int NewSub() {
+  Stage("new_sub: create node");
   auto node = firefly::CreateNode("interop_new_sub").value;
   if (!node) return 10;
+  Stage("new_sub: node ok");
   std::promise<void> done;
   auto future = done.get_future();
   std::atomic<int> seen{0};
@@ -179,6 +190,7 @@ int NewSub() {
         return firefly::CallbackResult::kOk;
       }).value;
   if (!reader) return 11;
+  Stage("new_sub: reader ok");
   std::printf("NEW_SUB_READY\n");
   std::fflush(stdout);
   if (future.wait_for(15s) != std::future_status::ready) return 12;
@@ -188,10 +200,13 @@ int NewSub() {
 }
 
 int NewPub() {
+  Stage("new_pub: create node");
   auto node = firefly::CreateNode("interop_new_pub").value;
   if (!node) return 20;
+  Stage("new_pub: node ok");
   auto writer = node->CreateWriter<Chatter>(kChannel).value;
   if (!writer) return 21;
+  Stage("new_pub: writer ok");
   std::printf("NEW_PUB_READY\n");
   std::fflush(stdout);
   auto reg = Registry();
@@ -274,10 +289,13 @@ int LegacyRep() {
 }
 
 int NewReq() {
+  Stage("new_req: create node");
   auto node = firefly::CreateNode("interop_new_req").value;
   if (!node) return 50;
+  Stage("new_req: node ok");
   auto client = node->CreateClient<CalcRequest, CalcResponse>(kService).value;
   if (!client) return 51;
+  Stage("new_req: client ok");
   if (!client->WaitForService(10s)) return 52;
   const std::pair<int, int> cases[] = {{10, 32}, {7, 5}};
   for (auto c : cases) {
@@ -295,8 +313,10 @@ int NewReq() {
 }
 
 int NewRep() {
+  Stage("new_rep: create node");
   auto node = firefly::CreateNode("interop_new_rep").value;
   if (!node) return 60;
+  Stage("new_rep: node ok");
   std::promise<void> done;
   auto future = done.get_future();
   std::atomic<int> calls{0};
@@ -309,6 +329,7 @@ int NewRep() {
         return {firefly::ErrorCode::kOk, resp};
       }).value;
   if (!service) return 61;
+  Stage("new_rep: service ok");
   std::printf("NEW_REP_READY\n");
   std::fflush(stdout);
   if (future.wait_for(20s) != std::future_status::ready) return 62;
@@ -1049,6 +1070,7 @@ int RegistryReclaimProbe() {
 int main(int argc, char** argv) {
   if (argc < 2) return 90;
   const std::string mode = argv[1];
+  Stage("mode=" + mode);
   // 发现协议模式自行管理 Init/Clear（raw NNG 端点需要精确控制主/从角色）。
   if (mode == "legacy_reg_client") return LegacyRegClient();
   if (mode == "legacy_reg_primary") return LegacyRegPrimary();
@@ -1057,7 +1079,12 @@ int main(int argc, char** argv) {
   if (mode == "domain_sub") return DomainSub();
   if (mode == "domain_hold") return DomainHold();
   if (mode == "domain_clash") return DomainClash();
-  if (!firefly::Init(("interop_" + mode).c_str())) return 91;
+  Stage("init");
+  if (!firefly::Init(("interop_" + mode).c_str())) {
+    Stage("init failed");
+    return 91;
+  }
+  Stage("init ok");
   int rc = 92;
   if (mode == "legacy_pub") rc = LegacyPub();
   else if (mode == "new_sub") rc = NewSub();
@@ -1079,5 +1106,6 @@ int main(int argc, char** argv) {
     rc = RegistryClientHold(argc > 2 ? std::atoi(argv[2]) : 0);
   else if (mode == "registry_reclaim_probe") rc = RegistryReclaimProbe();
   firefly::Clear();
+  Stage("done rc=" + std::to_string(rc));
   return rc;
 }
