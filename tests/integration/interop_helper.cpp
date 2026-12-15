@@ -11,7 +11,7 @@
 //   new_pub_first / new_sub_late
 //                             : 同版本双进程，Writer 先注册、Reader 后启动
 //   registry_primary_hold / registry_follower_hold / registry_probe
-//                             : 2.1 故障转移，主实例被强杀后从实例应当接任
+//                             : 故障转移，主实例被强杀后从实例应当接任
 //   registry_takeover_hold    : 主实例已死时新起的进程当选，验证从实例重同步
 //   registry_client_hold / registry_reclaim_probe
 //                             : 登记方进程被强杀后，主实例应按连接归属回收记录
@@ -35,7 +35,8 @@
 #include <nng/protocol/reqrep0/rep.h>
 #include <nng/protocol/reqrep0/req.h>
 
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
 #include "backends/nng/net.h"
 #include "core/rpc_frame.h"
 #include "firefly/firefly.h"
@@ -843,7 +844,7 @@ int DomainClash() {
   return 0;
 }
 
-// ---------------- 2.1 故障转移用例的三个角色 ----------------
+// ---------------- 故障转移用例的三个角色 ----------------
 // 注册中心的主/从没有对外查询接口，只能按可观察行为区分：主实例的 Query
 // 读本地快照恒为 kOk；从实例要走线往返，主实例消失后必然不再是 kOk。
 // 这三个模式只用现有公开能力，因此在选举实现之前就能跑起来（先红）。
@@ -906,7 +907,7 @@ int RegistryFollowerHold() {
         std::printf("FOLLOWER_PROBE_FAILED\n");
         std::fflush(stdout);
       }
-      // 恢复之后把自己的本地记录重发给当前主实例：这是 A3 的可观察结果。
+      // 恢复之后把自己的本地记录重发给当前主实例：这是重同步的可观察结果。
       if (!resynced && stats.replayed > 0) {
         resynced = true;
         std::printf("FOLLOWER_RESYNCED\n");
@@ -964,7 +965,7 @@ int RegistryProbe() {
   return 124;
 }
 
-// ---------------- 2.1 阶段 B：连接归属清理 ----------------
+// ---------------- 连接归属清理 ----------------
 // 客户端进程正常走 Unregister，崩溃/被强杀则不会：记录要靠主实例按 REP 的
 // 连接归属回收。角色划分：
 //   client_hold <index> : 从实例登记两条记录后挂住，等用例强杀（不注销）

@@ -1,4 +1,4 @@
-// follower_reconcile_test.cpp：Follower 定期对账的删除缺口回归（G1）。
+// follower_reconcile_test.cpp：Follower 定期对账的删除缺口回归。
 //
 // 用一个只应答 QLIST、从不发广播的假主实例模拟两种边界：
 //   delete     —— 主实例权威快照已为空（端点注销了，但删除广播丢了）。

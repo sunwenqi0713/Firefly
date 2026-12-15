@@ -3,7 +3,7 @@
 - **状态**：Accepted
 - **日期**：2026-11-24
 - **决策者**：架构 owner、Core owner
-- **关联代码**：`src/core/interfaces.h`、`include/firefly/detail/endpoint_api.h`、`CMakeLists.txt`
+- **关联代码**：`src/core/transport.h`、`include/firefly/detail/endpoint_api.h`、`CMakeLists.txt`
 - **取代**：ADR-0002 中的 `ISocket` 部分
 
 ## 背景

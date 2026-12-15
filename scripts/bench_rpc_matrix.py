@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""3.1 RPC 参数扫描 + 汇总。
+"""RPC 参数扫描 + 汇总。
 
 用法：
   bench_rpc_matrix.py <exe> <out-dir> [--quick]

@@ -1,4 +1,4 @@
-# 顶层配置与安装包配置共用的 Protobuf 查找（第一批 1.4）。
+# 顶层配置与安装包配置共用的 Protobuf 查找。
 #
 # 成功判据只有一个：存在可用的 protobuf::libprotobuf 目标。先按 CONFIG 找，
 # 只装了发行版开发包（仅 FindProtobuf 模块）时回退 MODULE，避免两处配置对

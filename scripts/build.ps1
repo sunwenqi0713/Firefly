@@ -1,6 +1,6 @@
 ﻿# Windows 一键入口：定位 VS 工具链 → 注入 MSVC / Windows SDK 环境 → 调用 CMake 预设。
 #
-# 与 scripts/verify.sh 的共同约定（第一批 1.1）：
+# 与 scripts/verify.sh 的共同约定：
 #   - 用 vswhere 定位 Visual Studio，不再硬编码安装路径；
 #   - 直接注入 INCLUDE / LIB / PATH，不调用 vcvars64.bat（受限 shell 会拦 reg.exe）；
 #   - VSLANG=1033 稳定 /showIncludes 的英文前缀，控制台用 UTF-8；

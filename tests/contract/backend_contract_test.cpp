@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "core/backend_access.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "firefly/firefly.h"
 #include "test_messages.pb.h"
 
@@ -212,7 +214,7 @@ int TestRequesterCloseWakesExchange(
   return result;
 }
 
-// ---------- 最短复现（G15）：同步往返不得被固定等待切片拖慢 ----------
+// ---------- 最短往返复现：同步往返不得被固定等待切片拖慢 ----------
 // 旧实现用「非阻塞 nng_recv/nng_send + 20 ms 定时等待切片」轮询：应答端取请求
 // 与 requester 收应答各要等自己的切片，一次往返实测 p50 40–55 ms（POSIX 上也
 // 不低于一个切片的 20 ms）；阻塞收发后同一往返约 50–100 µs。这里只用两端角色

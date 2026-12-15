@@ -3,7 +3,7 @@
 - **状态**：Accepted
 - **日期**：2026-11-24
 - **决策者**：架构 owner、Core owner
-- **关联代码**：`include/firefly/detail/endpoint_api.h`、`src/core/interfaces.h`、`src/core/transport.h`、`src/core/registry.h`
+- **关联代码**：`include/firefly/detail/endpoint_api.h`、`src/core/transport.h`、`src/core/registry.h`、`src/core/injection.h`
 - **取代**：—
 
 ## 背景

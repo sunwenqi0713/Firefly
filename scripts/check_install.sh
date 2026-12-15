@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check_install.sh — 安装与下游消费门禁（第一批 1.4）
+# scripts/check_install.sh — 安装与下游消费门禁
 #
 # 覆盖：
 #   1) 默认 ON 构建的 cmake --install 产物被独立工程 find_package 消费
@@ -16,7 +16,7 @@
 #   bash scripts/check_install.sh --on-build build --off-build build-no-nng/off-xxx
 #   bash scripts/check_install.sh --skip-off            # 只验证 ON 安装消费
 #
-# 任一阶段失败即非 0；工作目录在 build-gate/ 下，不污染已有构建目录。
+# 任一步骤失败即非 0；工作目录在 build-gate/ 下，不污染已有构建目录。
 
 set -euo pipefail
 

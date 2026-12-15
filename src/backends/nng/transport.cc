@@ -1,4 +1,4 @@
-#include "core/interfaces.h"
+#include "core/transport.h"
 
 #include <algorithm>
 #include <atomic>
@@ -487,7 +487,7 @@ class NngResponder final : public RpcResponder {
   // 调用方拿到的是传输错误而不是业务结果。关停紧跟最后一次应答时实测会命中
   // （tests/runtime_shutdown_test.cpp 的排空用例）。
   //
-  // G15 之后对端阻塞在 nng_recv 上，帧到达即被唤醒取进用户态，窗口不再由
+  // 阻塞收发后对端在 nng_recv 上等待，帧到达即被唤醒取进用户态，窗口不再由
   // "对端轮询切片"推出；这里保留 20 ms 作为按实测重定的保守下限：spike 在
   // Windows 回环上让对端延迟 0–200 ms 才 recv（每档 200 次）均 0 丢失，但
   // send 返回到对端真正进入下一次 recv 之间仍有调度空档，且 RST 对未读缓冲

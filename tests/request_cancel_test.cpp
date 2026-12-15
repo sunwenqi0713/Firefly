@@ -1,4 +1,4 @@
-// request_cancel_test.cpp：RequestHandle 取消、超时兑现、Shutdown 等待在途（阶段二任务2）。
+// request_cancel_test.cpp：RequestHandle 取消、超时兑现、Shutdown 等待在途。
 #include <atomic>
 #include <chrono>
 #include <memory>

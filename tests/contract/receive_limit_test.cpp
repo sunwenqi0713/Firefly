@@ -1,4 +1,4 @@
-// receive_limit_test.cpp：NNG 接收硬上限（2.3，仅 NNG 后端）。
+// receive_limit_test.cpp：NNG 接收硬上限（仅 NNG 后端）。
 //
 // 要固定的是「上限在传输层生效」这件事，而不只是 Core 里那次检查：
 //   1) 对端发来超限帧时，帧在传输层就被丢弃，本进程根本没机会分配它，
@@ -34,7 +34,8 @@
 
 #include "backends/nng/net.h"
 #include "core/backend_access.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
 #include "core/rpc_frame.h"
 #include "firefly/firefly.h"
 #include "test_messages.pb.h"

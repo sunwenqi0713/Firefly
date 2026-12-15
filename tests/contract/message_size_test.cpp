@@ -1,4 +1,4 @@
-// message_size_test.cpp：应用层尺寸上限（2.3）。
+// message_size_test.cpp：应用层尺寸上限。
 // 同一个源用 argv[1]=memory|nng 各跑一遍，固定的是后端无关的同一组结论：
 //   1) 负载恰好等于 kMaxPayloadBytes 可以投递；空消息（0 字节）合法；
 //   2) 超出一个字节就被拒，返回可识别的 kMessageTooLarge，且不计入 sent；
@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "core/backend_access.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "firefly/firefly.h"
 #include "test_messages.pb.h"
 

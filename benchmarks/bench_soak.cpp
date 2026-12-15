@@ -65,7 +65,7 @@ using Clock = std::chrono::steady_clock;
 // 上第三次在 endpoints 第 1 轮就红了：注册中心的 rep listen 报 EADDRINUSE
 // （端口还挂在上一进程的监听上），于是转从实例去 dial，而那个"主实例"已经
 // 不在，dial 拿到 Connection refused，CreateReader 直接返回 kTransport。
-// 跨进程重启的端口竞争属于 2.1 的选主/重启用例，不该混进资源趋势的测量里。
+// 跨进程重启的端口竞争属于选主/恢复用例，不该混进资源趋势的测量里。
 int ProcessId() {
 #ifdef _WIN32
   return _getpid();

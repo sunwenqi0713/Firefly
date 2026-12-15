@@ -66,7 +66,7 @@ int main() {
     if (int e = Check(static_cast<bool>(svc2), 31)) return e;
   }
 
-  // Node 所有权契约（方案 b）：Node 析构不关闭 Writer/Service/Client，
+  // Node 所有权契约：Node 析构不关闭 Writer/Service/Client，
   // 端点由外部 shared_ptr 独立存活，析构后仍可用。
   std::shared_ptr<firefly::Writer<Chatter>> surviving_writer;
   {

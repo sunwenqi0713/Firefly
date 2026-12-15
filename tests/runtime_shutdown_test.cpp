@@ -1,4 +1,4 @@
-// runtime_shutdown_test.cpp：实例级关停与有界排空（ADR-0010 / 计划 3.3）。
+// runtime_shutdown_test.cpp：实例级关停与有界排空（ADR-0010）。
 //
 // 覆盖的契约：
 //   1. 关停一个实例不影响另一个实例：后者继续建端点、发现、收发，进程 OK() 不变；

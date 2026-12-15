@@ -51,7 +51,7 @@ struct RegistryEvent {
   bool added;
 };
 
-// ---------------- 发现层记录模型（第 3 批契约）----------------
+// ---------------- 发现层记录模型 ----------------
 // EndpointRecord{id, kind, name, backend, address} 是一次注册的不可变快照：
 //   id      —— 注册成功返回的不透明整数句柄（EndpointRecordId），注销只认它；
 //              同一次注册在 Watch 快照与 Query 结果里 id 不变。
@@ -74,7 +74,7 @@ struct RegistryEvent {
 //   2) 之后该键任何 Register/Unregister 都会再次以“该键的完整当前快照”派发；
 //   3) 回调内禁止调用任何 IRegistry 方法（派发持有内部串行锁）；回调不得抛
 //      出异常。Unwatch 后不再派发。
-// Follower 补充契约（P1 修复）：Watch 的初始快照由 IRegistry 实现负责从
+// Follower 补充契约：Watch 的初始快照由 IRegistry 实现负责从
 // Primary 对账，不能只依赖本进程启动后收到的 PUB 广播。
 //
 // Clear()/生命周期：Clear 幂等，清空所有记录与 Watch 订阅；Clear 之后到达的

@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #if FIREFLY_WITH_NNG
 #include <nng/nng.h>
 #include <nng/protocol/pubsub0/pub.h>
@@ -57,7 +59,7 @@ bool WaitUntil(Predicate pred, std::chrono::milliseconds limit) {
 }
 
 // Query 现在是「三态 + 记录集」。本文件断言的是记录模型本身，因此只取记录；
-// 超时/不可达与"空快照"的区分由 rpc_timing_test 的 G3 用例覆盖。
+// 超时/不可达与"空快照"的区分由 rpc_timing_test 的超时预算用例覆盖。
 std::vector<EndpointRecord> Records(RegistryKind kind, const std::string& name,
                                     const std::string& backend = std::string()) {
   const auto result = DefaultRegistry()->Query(kind, name, backend);

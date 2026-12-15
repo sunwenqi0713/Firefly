@@ -1,4 +1,4 @@
-// Firefly 下游消费方最小程序（第一批 1.4 门禁）。
+// Firefly 下游消费方最小程序（安装与集成门禁）。
 // 只使用公共头：验证安装/集成后的头、库、链接依赖与 C++17 要求。
 #if defined(_MSVC_LANG)
 static_assert(_MSVC_LANG >= 201703L,

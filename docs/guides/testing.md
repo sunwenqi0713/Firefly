@@ -10,7 +10,7 @@
 | `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`port_allocation_test`（操作系统分配端口）、`rpc_reconnect_test`（真实 NNG 的重连、一次投递与服务重建恢复）、`signal_shutdown_test`（POSIX 信号，仅 POSIX 构建）、`interop_helper.cpp` + `run_interop_pair.py` / `run_failover.py` / `run_resync.py` / `run_reclaim.py`（跨进程互测与主从故障转移/重同步/连接回收编排） |
 | `tests/downstream/` | 安装/集成门禁的消费者工程（不是 CTest 用例），由 `scripts/check_install.sh` 驱动 |
 | `tests/support/` | `test_messages.proto` 等共享消息定义 |
-| `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`stats`、`shutdown`、`runtime_shutdown`（实例级关停与有界排空）、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`review_regression` |
+| `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`stats`、`shutdown`、`runtime_shutdown`（实例级关停与有界排空）、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`lifecycle_regression` |
 
 约定：**文件名不用批次号、阶段号**；新增测试按语义命名（`<主题>_test.cpp`）。落位规则：根目录只放单点类型/工具语义测试（错误码、traits、日志、统计口径等不驱动多组件时序的用例）；涉及端点生命周期、回调/派发、跨组件行为与并发时序的放 `tests/contract/`；起真实进程、端到端与跨进程的放 `tests/integration/`。
 

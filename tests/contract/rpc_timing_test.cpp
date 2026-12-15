@@ -1,4 +1,4 @@
-// rpc_timing_test.cpp：RPC 排队/取消/关停时序的可控回归（G3）。
+// rpc_timing_test.cpp：RPC 排队/取消/关停时序的可控回归。
 //
 // 用可控 Registry（能阻塞 Query）+ 计数 Requester 固定时序，避免依赖真实
 // 服务端的 sleep 竞猜：
@@ -22,7 +22,9 @@
 #include <utility>
 #include <vector>
 
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "core/rpc_frame.h"
 #include "firefly/common/types.h"
 #include "firefly/detail/endpoint_api.h"
@@ -112,7 +114,7 @@ class BlockingRegistry final : public IRegistry {
     rec.id = 1;
     rec.kind = kind;
     rec.name = name;
-    // 与 Client 同后端：本构建的数据面后端名，否则会被 G2 过滤掉。
+    // 与 Client 同后端：本构建的数据面后端名，否则会被后端过滤掉。
 #if FIREFLY_WITH_NNG
     rec.backend = "nng";
 #else

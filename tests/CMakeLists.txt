@@ -34,16 +34,16 @@ target_link_libraries(test_messages PUBLIC protobuf::libprotobuf)
 if(FIREFLY_WITH_NNG)
   add_firefly_test(firefly_discovery_test integration/discovery_test.cpp)
   use_firefly_internal(firefly_discovery_test)
-  # 1.2 回归：数据端点由操作系统分配端口，发布地址必须可拨号。
+  # 回归：数据端点由操作系统分配端口，发布地址必须可拨号。
   add_firefly_test(firefly_port_allocation_test
       integration/port_allocation_test.cpp)
   use_firefly_internal(firefly_port_allocation_test)
-  # 2.2 回归：req0 不自动重发；慢服务超时不重复执行；服务重建后调用恢复。
+  # 回归：req0 不自动重发；慢服务超时不重复执行；服务重建后调用恢复。
   add_firefly_test(firefly_rpc_reconnect_test
       integration/rpc_reconnect_test.cpp)
   use_firefly_internal(firefly_rpc_reconnect_test)
 endif()
-# 2.2 G2 回归：注册、发现快照、就绪判定与连接选择使用同一后端规则。
+# 回归：注册、发现快照、就绪判定与连接选择使用同一后端规则。
 add_firefly_test(firefly_backend_filter_test
     contract/backend_filter_test.cpp)
 use_firefly_internal(firefly_backend_filter_test)
@@ -51,7 +51,7 @@ add_firefly_test(firefly_e2e_test integration/e2e_test.cpp)
 add_firefly_test(firefly_reader_test integration/reader_test.cpp)
 add_firefly_test(firefly_client_test integration/client_test.cpp)
 
-# 阶段一验收：错误码 / Write 状态 / RPC 错误 / 空消息 / 旧 API
+# 基础语义：错误码 / Write 状态 / RPC 错误 / 空消息 / 旧 API
 add_firefly_test(firefly_error_code_test error_code_test.cpp)
 use_firefly_internal(firefly_error_code_test)
 add_firefly_test(firefly_write_status_test write_status_test.cpp)
@@ -61,7 +61,7 @@ use_firefly_internal(firefly_rpc_error_test)
 add_firefly_test(firefly_empty_message_test empty_message_test.cpp)
 add_firefly_test(firefly_deprecated_compat_test deprecated_compat_test.cpp)
 
-# 阶段二验收：关停 / 取消 / 查重 / 端点生命周期 / 回调契约
+# 生命周期与并发契约：关停 / 取消 / 查重 / 端点生命周期 / 回调契约
 add_firefly_test(firefly_shutdown_test shutdown_test.cpp)
 add_firefly_test(firefly_runtime_shutdown_test runtime_shutdown_test.cpp)
 add_firefly_test(firefly_request_cancel_test request_cancel_test.cpp)
@@ -69,7 +69,7 @@ add_firefly_test(firefly_duplicate_test duplicate_test.cpp)
 add_firefly_test(firefly_endpoint_lifecycle_test contract/endpoint_lifecycle_test.cpp)
 add_firefly_test(firefly_callback_contract_test contract/callback_contract_test.cpp)
 
-# 阶段三验收：上下文回调 / 统计 / fake 注入 / Clear 等待 / schema
+# 运行时契约：上下文回调 / 统计 / fake 注入 / Clear 等待 / schema
 add_firefly_test(firefly_callback_context_test callback_context_test.cpp)
 add_firefly_test(firefly_stats_test stats_test.cpp)
 add_firefly_test(firefly_fake_transport_test contract/fake_transport_test.cpp)
@@ -79,8 +79,8 @@ use_firefly_internal(firefly_creation_failure_test)
 add_firefly_test(firefly_clear_wait_test clear_wait_test.cpp)
 add_firefly_test(firefly_message_traits_test message_traits_test.cpp)
 
-# 审查回归 + 并发时序与发现记录契约
-add_firefly_test(firefly_review_regression_test review_regression_test.cpp)
+# 并发时序、发现记录与接口语义回归
+add_firefly_test(firefly_lifecycle_regression_test lifecycle_regression_test.cpp)
 add_firefly_test(firefly_concurrency_contract_test contract/concurrency_contract_test.cpp)
 add_firefly_test(firefly_registry_contract_test contract/registry_contract_test.cpp)
 use_firefly_internal(firefly_registry_contract_test)
@@ -90,7 +90,7 @@ use_firefly_internal(firefly_registry_contract_test)
 add_firefly_test(firefly_rpc_timing_test contract/rpc_timing_test.cpp)
 use_firefly_internal(firefly_rpc_timing_test)
 
-# G1 回归：Follower 定期对账必须能移除漏掉注销广播的过期记录，且查询
+# Follower 对账回归：定期对账必须能移除漏掉注销广播的过期记录，且查询
 # 失败时不得清空本地缓存。两个模式各自独立，进程内用临时端口，可并行。
 if(FIREFLY_WITH_NNG)
   add_executable(firefly_follower_reconcile_test
@@ -102,10 +102,10 @@ if(FIREFLY_WITH_NNG)
            COMMAND firefly_follower_reconcile_test delete)
   add_test(NAME follower_reconcile_query_fail
            COMMAND firefly_follower_reconcile_test query-fail)
-  # P1 回归：广播字段转义（名称含 '|' 与 '\' 时不得切错位、不得让发现线程抛异常）。
+  # 广播字段转义回归：名称含 '|' 与 '\' 时不得切错位、不得让发现线程抛异常。
   add_test(NAME follower_reconcile_escaped_name
            COMMAND firefly_follower_reconcile_test escaped-name)
-  # G3 回归：发现查询按调用方 deadline 超时，不等到发现层默认的 500ms。
+  # 发现查询预算回归：按调用方 deadline 超时，不等到发现层默认的 500ms。
   add_test(NAME follower_query_budget
            COMMAND firefly_follower_reconcile_test query-budget)
 
@@ -137,7 +137,7 @@ else()
            COMMAND firefly_backend_contract_test memory)
 endif()
 
-# 2.3 回归：应用层尺寸上限（同一份源在两个后端各跑一遍）。
+# 回归：应用层尺寸上限（同一份源在两个后端各跑一遍）。
 add_executable(firefly_message_size_test contract/message_size_test.cpp)
 target_link_libraries(firefly_message_size_test PRIVATE firefly test_messages)
 use_firefly_internal(firefly_message_size_test)
@@ -182,7 +182,7 @@ if(FIREFLY_WITH_NNG)
       new_req legacy_rep NEW_REQ_OK LEGACY_REP_OK 37505 37506 LEGACY_REP_READY)
   add_interop_pair(cross_rpc_new_to_legacy
       legacy_req new_rep LEGACY_REQ_OK NEW_REP_OK 37507 37508 NEW_REP_READY)
-  # 三项 P1 回归：旧注册协议、Follower 初始快照、Writer 先启 Reader 后启。
+  # 跨进程互操作回归：旧注册协议、Follower 初始快照、Writer 先启 Reader 后启。
   add_interop_pair(cross_registry_legacy_follower_new_primary
       legacy_reg_client new_reg_primary LEGACY_REG_OK NEW_REG_PRIMARY_OK
       37509 37510 NEW_REG_PRIMARY_READY)
@@ -216,7 +216,7 @@ if(FIREFLY_WITH_NNG)
   set_tests_properties(cross_domain_clash PROPERTIES ENVIRONMENT
       "FIREFLY_DOMAIN_OWNER_NAME=cross-domain-owner;FIREFLY_DOMAIN_OWNER_REP_URL=tcp://127.0.0.1:37527;FIREFLY_DOMAIN_OWNER_PUB_URL=tcp://127.0.0.1:37528;FIREFLY_DOMAIN_INTRUDER_NAME=cross-domain-intruder;FIREFLY_DOMAIN_INTRUDER_REP_URL=tcp://127.0.0.1:37527;FIREFLY_DOMAIN_INTRUDER_PUB_URL=tcp://127.0.0.1:37528")
 
-  # 2.1：主实例被强杀后，从实例应当接任并把发现服务恢复给新进程。
+  # 故障转移：主实例被强杀后，从实例应当接任并把发现服务恢复给新进程。
   # 三进程编排不适合 add_interop_pair，单独调用编排脚本。
   add_test(NAME cross_registry_failover
            COMMAND ${Python3_EXECUTABLE}
@@ -244,7 +244,7 @@ if(FIREFLY_WITH_NNG)
       TIMEOUT 180
       ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37519;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37520")
 
-  # 2.1 阶段 B：登记方进程被强杀后，主实例应按 REP 连接归属回收其记录。
+  # 连接归属回收：登记方进程被强杀后，主实例应按 REP 连接归属回收其记录。
   add_test(NAME cross_registry_reclaim
            COMMAND ${Python3_EXECUTABLE}
                    ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_reclaim.py
@@ -254,13 +254,13 @@ if(FIREFLY_WITH_NNG)
       ENVIRONMENT "FIREFLY_DISCOVERY_REP_URL=tcp://127.0.0.1:37521;FIREFLY_DISCOVERY_PUB_URL=tcp://127.0.0.1:37522")
 endif()
 
-# 1.3 回归：POSIX 信号只触发异步信号安全的通知，由普通线程兑现关停。
+# 回归：POSIX 信号只触发异步信号安全的通知，由普通线程兑现关停。
 if(NOT WIN32)
   add_firefly_test(firefly_signal_shutdown_test
       integration/signal_shutdown_test.cpp)
 endif()
 
-# 2.3 回归：NNG 传输层接收硬上限（超限帧在分配之前就被丢弃）与恢复。
+# 回归：NNG 传输层接收硬上限（超限帧在分配之前就被丢弃）与恢复。
 if(FIREFLY_WITH_NNG)
   add_executable(firefly_receive_limit_test
       contract/receive_limit_test.cpp)
@@ -278,7 +278,7 @@ set(FIREFLY_PORT_LOCK_TESTS
     error_code_test write_status_test rpc_error_test empty_message_test
     deprecated_compat_test shutdown_test request_cancel_test duplicate_test
     endpoint_lifecycle_test callback_contract_test callback_context_test
-    stats_test fake_transport_test creation_failure_test clear_wait_test review_regression_test
+    stats_test fake_transport_test creation_failure_test clear_wait_test lifecycle_regression_test
     concurrency_contract_test registry_contract_test backend_filter_test
     runtime_shutdown_test)
 if(FIREFLY_WITH_NNG)

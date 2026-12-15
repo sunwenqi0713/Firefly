@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check_header_deps.sh — Windows / Ninja 头文件依赖跟踪探针（第一批 1.1）
+# scripts/check_header_deps.sh — Windows / Ninja 头文件依赖跟踪探针
 #
 # 用"实际包含项目头文件的对象"验收依赖记录，而不是看配置日志：
 #   1) ninja -t deps 必须列出 include/firefly 下的头文件；

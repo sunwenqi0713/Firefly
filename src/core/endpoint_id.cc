@@ -1,4 +1,4 @@
-#include "core/interfaces.h"
+#include "core/registry.h"
 
 namespace firefly {
 namespace detail {

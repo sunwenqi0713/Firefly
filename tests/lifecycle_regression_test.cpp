@@ -1,5 +1,5 @@
-// review_regression_test.cpp：针对接口审查（main@4aecd32）列出的 7 项缺陷的
-// 公开 API 回归。每项对应审查报告中的一条，确保修复不被后续改动回退。
+// lifecycle_regression_test.cpp：公开 API 生命周期与并发契约回归，
+// 确保服务释放、取消、删除、重启等路径的修复不被后续改动回退。
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,7 +31,7 @@ static Chatter MakeMsg(int seq) {
   return m;
 }
 
-// ---------- P1-1：释放最后一个 Service 引用后，服务应停止 ----------
+// ---------- 释放最后一个 Service 引用后，服务应停止 ----------
 static int TestServiceReleaseStops() {
   auto node = firefly::CreateNode("rv_svc_node").value;
   auto cb = [](const std::shared_ptr<const CalcRequest>&)
@@ -61,7 +61,7 @@ static int TestServiceReleaseStops() {
   return 0;
 }
 
-// ---------- P1-2：排队期间取消的 RPC 不应到达服务端 ----------
+// ---------- 排队期间取消的 RPC 不应到达服务端 ----------
 static int TestCancelBeforeSend() {
   auto node = firefly::CreateNode("rv_cancel_node").value;
   std::atomic<int> executed{0};
@@ -113,7 +113,7 @@ static int TestCancelBeforeSend() {
   return 0;
 }
 
-// ---------- P1-3：DeleteReader 持锁等待回调导致死锁 ----------
+// ---------- DeleteReader 持锁等待回调导致死锁 ----------
 static int TestDeleteReaderNoDeadlock() {
   auto node = firefly::CreateNode("rv_deadlock_node").value;
   std::atomic<bool> entered{false};
@@ -164,7 +164,7 @@ static int TestDeleteReaderNoDeadlock() {
   return 0;
 }
 
-// ---------- P1-4：RequestHandle 在 Client 析构后 Cancel 安全 ----------
+// ---------- RequestHandle 在 Client 析构后 Cancel 安全 ----------
 static int TestRequestHandleAfterClientGone() {
   auto node = firefly::CreateNode("rv_handle_node").value;
   auto cb = [](const std::shared_ptr<const CalcRequest>&)
@@ -204,7 +204,7 @@ static int TestRequestHandleAfterClientGone() {
   return 0;
 }
 
-// ---------- P1-5：删除一个订阅者不影响同通道其他订阅者 ----------
+// ---------- 删除一个订阅者不影响同通道其他订阅者 ----------
 static int TestDeleteOneReaderKeepsOthers() {
   auto node1 = firefly::CreateNode("rv_sub_node1").value;
   auto node2 = firefly::CreateNode("rv_sub_node2").value;
@@ -225,7 +225,7 @@ static int TestDeleteOneReaderKeepsOthers() {
   return 0;
 }
 
-// ---------- P2-7：Clear 后重启不残留旧发现记录 ----------
+// ---------- Clear 后重启不残留旧发现记录 ----------
 static int TestClearRestartNoStale() {
   {
     auto node = firefly::CreateNode("rv_clear_node1").value;
@@ -233,10 +233,10 @@ static int TestClearRestartNoStale() {
     auto r = node->CreateReader<Chatter>("rv_restart_ch").value;
     if (int e = Check(w->HasReader(), 90)) return e;  // 前置：确有 reader 记录
     // 关键顺序：先 Clear（Registry::Stop），再让 reader/node 析构注销。
-    // 旧代码 Stop 不清表且停后 Unregister 被跳过 → 记录残留（审查 P2）。
+    // 旧代码 Stop 不清表且停后 Unregister 被跳过 → 记录残留。
     firefly::Clear();
   }  // w/r/node 在 Clear 之后析构
-  firefly::Init("review_regression_restart");
+  firefly::Init("lifecycle_regression_restart");
   {
     auto node2 = firefly::CreateNode("rv_clear_node2").value;
     auto w2 = node2->CreateWriter<Chatter>("rv_restart_ch").value;
@@ -248,7 +248,7 @@ static int TestClearRestartNoStale() {
 }
 
 int main() {
-  if (int e = firefly::Init("review_regression_test") ? 0 : 1) return e;
+  if (int e = firefly::Init("lifecycle_regression_test") ? 0 : 1) return e;
 
   struct Case { const char* name; int (*fn)(); };
   Case cases[] = {
@@ -261,11 +261,11 @@ int main() {
   };
   for (auto& c : cases) {
     if (int e = c.fn()) {
-      std::printf("review_regression: %s FAILED at line %d\n", c.name, e);
+      std::printf("lifecycle_regression: %s FAILED at line %d\n", c.name, e);
       return e;
     }
   }
   firefly::Clear();
-  std::printf("review_regression: all 6 cases passed\n");
+  std::printf("lifecycle_regression: all 6 cases passed\n");
   return 0;
 }

@@ -87,7 +87,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 
 ## 5. 后端注入入口
 
-`src/core/interfaces.h` 声明、每个后端各实现一次，最终链接只出现一份：
+`src/core/injection.h` 声明、每个后端各实现一次，最终链接只出现一份：
 
 | 函数 | 职责 |
 | --- | --- |

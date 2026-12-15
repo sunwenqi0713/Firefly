@@ -3,7 +3,7 @@
 > 适用对象：为 Firefly 增加**第二套生产级**数据传输 / 端点发现后端。
 > 前置阅读：[build.md](build.md)（target 拓扑与验证入口）、
 > [../architecture/contracts.md](../architecture/contracts.md)（必须满足的行为契约）、
-> `src/core/interfaces.h`（唯一接口定义）、
+> `src/core/{transport,registry,injection}.h`（接口定义）、
 > `include/firefly/detail/endpoint_api.h`（四角色行为契约表）。
 
 ## 0. 一句话原则
@@ -108,7 +108,7 @@ class IRegistry {
 };
 ```
 
-不可打折的契约（完整注释见 `src/core/interfaces.h`）：
+不可打折的契约（完整注释见 `src/core/registry.h`）：
 
 - **按 id 注销**，同一 `kind+name` 下允许多条记录并存，`Query` 必须全部返回，
   不得互相覆盖。两个同通道 Reader 即使都用空 `address` 也各有独立记录，
@@ -126,7 +126,7 @@ class IRegistry {
 
 ### 1.3 默认注入函数组（每个后端各实现一次，最终链接只出现一份）
 
-在 `src/backends/<name>/injection.cc` 中实现 `src/core/interfaces.h` 声明的全部入口：
+在 `src/backends/<name>/injection.cc` 中实现 `src/core/injection.h` 声明的全部入口：
 
 | 函数 | 职责 |
 | --- | --- |
@@ -204,7 +204,7 @@ std::shared_ptr<IRegistry> Make<Name>Registry();
 - 修改 `FIREFLY_WITH_NNG` 默认语义、`firefly::firefly` 聚合方式或
   `firefly_core` 的零 NNG 属性；
 - 把后端专有类型、常量、错误码或头文件（如 `<nng/...>`）泄漏进
-  `interfaces.h` / `endpoint_api.h` / 公共头；
+  `transport.h` / `registry.h` / `injection.h` / `endpoint_api.h` / 公共头；
 - 用「顺手优化 Core」的方式绕过契约差异：若新后端无法满足某条契约，
   应先记录为已知限制并评审，而不是改 Core 去迁就后端。
 

@@ -1,4 +1,4 @@
-// signal_shutdown_test.cpp：POSIX 信号关停（第一批 1.3 + ADR-0010 的级联语义）。
+// signal_shutdown_test.cpp：POSIX 信号关停（含 ADR-0010 的级联语义）。
 //
 // 子进程通过管道显式报告就绪，父进程再分别发送 SIGINT / SIGTERM。断言分两层：
 //

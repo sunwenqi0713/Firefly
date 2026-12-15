@@ -68,7 +68,7 @@ bool Node::Ready() const {
 }
 
 Node::~Node() {
-  // Node 所有权契约（阶段二，选方案 b）：Node 析构只 Shutdown 由它持有的
+  // Node 所有权契约：Node 析构只 Shutdown 由它持有的
   // readers_；Writer/Service/Client 由外部 shared_ptr 独立持有，Node 仅保存
   // weak_ptr 供查重/DeleteXxx 定位，析构时不关闭它们。DeleteXxx 是唯一的
   // 显式销毁途径。端点需在 Node 之前或之后由外部自行 Shutdown/释放。

@@ -7,7 +7,9 @@
 
 #include "firefly/common/log.h"
 #include "core/instance_state.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 
 namespace firefly {
 namespace detail {
@@ -50,7 +52,7 @@ struct WriterCore final : WriterHandle {
 
   ChannelConfig config;
   std::string url;
-  // 数据面后端标识：注册打标与 HasReader 过滤都用它（见 G2 契约）。
+  // 数据面后端标识：注册打标与 HasReader 过滤都用它。
   std::string backend_;
   EndpointRecordId record_id_ = 0;
   std::unique_ptr<Publisher> publisher;

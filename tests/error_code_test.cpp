@@ -70,7 +70,7 @@ int main() {
   msg.set_seq(1);
   if (int e = Check(writer->Write(msg) == firefly::WriteStatus::kNoSubscriber, 71)) return e;
 
-  // kQueueFull：协议层错误映射（真实 EAGAIN 需构造拥塞，本阶段验证映射函数）
+  // kQueueFull：协议层错误映射（真实 EAGAIN 需构造拥塞，本用例验证映射函数）
   if (int e = Check(firefly::detail::MapSendError(
                         firefly::detail::TransferStatus::kWouldBlock) ==
                         firefly::WriteStatus::kQueueFull,
@@ -107,7 +107,7 @@ int main() {
   if (int e = Check(!tm && std::string(firefly::ErrorCodeToString(tm.code)) ==
                                 "kTypeMismatch", 140)) return e;
 
-  // kCancelled（阶段二）：真实触发路径见 request_cancel_test.cpp；此处验证码值
+  // kCancelled：真实触发路径见 request_cancel_test.cpp；此处验证码值
   // 与可读名已被纳入公共契约（ErrorCode 新增后 rpc_frame.h 的 status 上界不变）。
   firefly::Result<int> cc{0, ErrorCode::kCancelled,
                           "AsyncSendRequest[service='s']: cancelled"};

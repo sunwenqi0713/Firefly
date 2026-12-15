@@ -17,7 +17,7 @@ using namespace internal;
 
 namespace {
 
-// 从实例的失联检测与竞选（2.1）参数。
+// 从实例的失联检测与竞选参数。
 constexpr auto kProbeInterval = std::chrono::milliseconds(1000);
 constexpr auto kProbeBudget = std::chrono::milliseconds(500);
 constexpr int kFailedProbesBeforeCampaign = 3;

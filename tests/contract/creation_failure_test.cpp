@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "firefly/detail/endpoint_api.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 
 using namespace firefly::detail;
 using firefly::CallbackResult;

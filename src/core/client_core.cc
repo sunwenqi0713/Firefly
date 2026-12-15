@@ -18,7 +18,9 @@
 
 #include "firefly/common/log.h"
 #include "core/instance_state.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "core/rpc_frame.h"
 
 namespace firefly {
@@ -136,8 +138,8 @@ struct ClientCore final : ClientHandle {
                                 deadline - now).count());
   }
 
-  // 阶段一：预算检查与服务发现。不触碰传输，因此这一阶段获胜的取消必然
-  // 让服务端执行次数为 0。发现查询接收同一条绝对 deadline（G3）：到期报
+  // 提交点之前：预算检查与服务发现。不触碰传输，因此这一步获胜的取消必然
+  // 让服务端执行次数为 0。发现查询接收同一条绝对 deadline：到期报
   // kTimeout，注册中心不可达报 kTransport，两者都不折叠成"没有服务"。
   ErrorCode ResolveTarget(const QueuedCall& call, std::string* address) {
     if (shutdown_requested_.load(std::memory_order_acquire)) {
@@ -162,7 +164,7 @@ struct ClientCore final : ClientHandle {
     return ErrorCode::kOk;
   }
 
-  // 阶段二：已过提交点。连接/重连/发送/接收以及各步剩余预算由适配器在
+  // 已过提交点：连接/重连/发送/接收以及各步剩余预算由适配器在
   // 同一绝对 deadline 上完成；Core 只映射返回值与解帧。
   WireResponse ExchangeCommitted(const std::string& address,
                                  const std::string& bytes, Deadline deadline) {

@@ -154,7 +154,7 @@ else()
       $<TARGET_OBJECTS:firefly_memory_injection_objects>)
 endif()
 
-# ---------------- 默认聚合 target：对外接口与阶段三一致 ----------------
+# ---------------- 默认聚合 target：Core + 当前后端 ----------------
 add_library(firefly STATIC
     $<TARGET_OBJECTS:firefly_core_objects>
     ${FIREFLY_BACKEND_OBJECTS})

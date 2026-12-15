@@ -59,7 +59,7 @@ ErrorCode SettledCode(std::shared_future<T> future) {
   }
 }
 
-// ---------- 任务 1：释放最后一个外部引用 → 服务注销、旧客户端调用失败 ----------
+// ---------- 释放最后一个外部引用 → 服务注销、旧客户端调用失败 ----------
 int TestServiceReleaseStopsOldClient() {
   auto node = firefly::CreateNode("svc_release_node").value;
   auto svc = node->CreateService<CalcRequest, CalcResponse>(
@@ -87,7 +87,7 @@ int TestServiceReleaseStopsOldClient() {
   return 0;
 }
 
-// ---------- 任务 1：回调线程内停机不 self-join ----------
+// ---------- 回调线程内停机不 self-join ----------
 int TestServiceShutdownOnCallbackThread() {
   auto node = firefly::CreateNode("svc_callback_node").value;
   std::promise<void> entered;
@@ -131,7 +131,7 @@ int TestServiceShutdownOnCallbackThread() {
   return 0;
 }
 
-// ---------- 任务 2：回调内并发 GetReader + 删除中名称占用 + 重建 ----------
+// ---------- 回调内并发 GetReader + 删除中名称占用 + 重建 ----------
 int TestReaderDeleteWithConcurrentGet() {
   auto node = firefly::CreateNode("reader_delete_node").value;
   auto other = firefly::CreateNode("reader_other_node").value;
@@ -181,7 +181,7 @@ int TestReaderDeleteWithConcurrentGet() {
   return 0;
 }
 
-// ---------- 任务 3：排队中取消/到期 → 服务端 0 次执行 ----------
+// ---------- 排队中取消/到期 → 服务端 0 次执行 ----------
 int TestRpcQueuedCancelAndExpiry() {
   auto node = firefly::CreateNode("rpc_queue_node").value;
   std::promise<void> service_entered;
@@ -235,7 +235,7 @@ int TestRpcQueuedCancelAndExpiry() {
   return 0;
 }
 
-// ---------- 任务 3：每请求只兑现一次 + 队列满 + 旧句柄失效 ----------
+// ---------- 每请求只兑现一次 + 队列满 + 旧句柄失效 ----------
 int TestRpcSettleOnceQueueFullAndStaleHandle() {
   auto node = firefly::CreateNode("rpc_settle_node").value;
   std::promise<void> service_entered;
@@ -320,7 +320,7 @@ int TestRpcSettleOnceQueueFullAndStaleHandle() {
   return 0;
 }
 
-// ---------- 任务 3：有界队列满 → kQueueFull（现有错误码）----------
+// ---------- 有界队列满 → kQueueFull（现有错误码）----------
 int TestRpcQueueFull() {
   auto node = firefly::CreateNode("rpc_full_node").value;
   std::promise<void> service_entered;

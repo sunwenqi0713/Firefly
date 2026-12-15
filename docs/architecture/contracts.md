@@ -150,7 +150,7 @@ stateDiagram-v2
 
 ## 7. 传输契约
 
-面向适配器的不可打折项（完整声明见 [endpoint_api.h](../../include/firefly/detail/endpoint_api.h) 与 [interfaces.h](../../src/core/interfaces.h)）：
+面向适配器的不可打折项（完整声明见 [endpoint_api.h](../../include/firefly/detail/endpoint_api.h)、[transport.h](../../src/core/transport.h)、[registry.h](../../src/core/registry.h) 与 [injection.h](../../src/core/injection.h)）：
 
 - `Deadline` 是 `steady_clock` **绝对时间点**。`Exchange` 在连接、发送、接收每个阻塞点**之前**重算剩余预算，任一步耗尽即 `kTimeout`；不得把传入值再加一次超时，也不得各步骤共用一次算出的剩余毫秒数。NNG 后端把每次重算出的剩余预算直接作为 socket 超时选项（`SENDTIMEO` / `RECVTIMEO`）下发并就地阻塞在收发调用上，等待由数据到达或关停唤醒；不再把等待切成固定短切片轮询。NNG 定时器的系统粒度只影响超时/截止路径的唤醒精度（Windows 上约 15 ms），成功路径不经过定时器。
 - 一次 `Exchange` **至多投递一次**：不得启用承载协议自身的自动重发（NNG req0 的 `REQ_RESENDTIME` 须设为 0）。重发会让同一次调用二次进入服务端 handler，破坏"取消只影响本地等待"与"每次调用只执行一次"的可预期性。
@@ -189,7 +189,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 契约 | 守护测试 |
 | --- | --- |
 | 释放最后一个 Service 引用后服务注销、线程退出、旧客户端无法调用 | `concurrency_contract_test::service_release_stops_old_client`、`endpoint_lifecycle_test` |
-| `Shutdown()` 与析构共用幂等清理路径，且可在回调线程内调用而不自 join | `concurrency_contract_test::service_shutdown_on_callback_thread`、`shutdown_test`、`review_regression_test` |
+| `Shutdown()` 与析构共用幂等清理路径，且可在回调线程内调用而不自 join | `concurrency_contract_test::service_shutdown_on_callback_thread`、`shutdown_test`、`lifecycle_regression_test` |
 | 回调内并发 `GetReader()` 时 `DeleteReader()` 能返回，删除后可重建 | `concurrency_contract_test::reader_delete_with_concurrent_get` |
 | 排队期间取消或到期，服务端执行次数为 0 | `concurrency_contract_test::rpc_queued_cancel_and_expiry`、`request_cancel_test` |
 | 每个请求只兑现一次；队列满以 `kQueueFull` 明确失败 | `concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`concurrency_contract_test::rpc_queue_full` |
@@ -199,7 +199,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 提交点之后建连/收发超时映射为 `kTimeout`，且只兑现一次 | `rpc_timing_test::connect_timeout_maps_to_timeout` |
 | 每次调用至多投递一次（后端不自动重发）；超时后 handler 仍在跑不重复执行，迟到响应不串到下一次调用 | `rpc_reconnect_test`（真实 NNG，`rpc_slow_service_no_duplicate` 段） |
 | 服务销毁后同名重建，同一 Client 重新发现并调用成功 | `rpc_reconnect_test`（`rpc_service_restart` 段） |
-| 提交点之前的取消不产生任何后端发送 | `rpc_timing_test::cancel_before_commit_no_send`、`review_regression_test`、`backend_contract_test::cancelled_request` |
+| 提交点之前的取消不产生任何后端发送 | `rpc_timing_test::cancel_before_commit_no_send`、`lifecycle_regression_test`、`backend_contract_test::cancelled_request` |
 | 关停唤醒在途 I/O，且每条请求只兑现一次 | `rpc_timing_test::shutdown_releases_inflight`、`concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`request_cancel_test` |
 | 超时后到达的响应不得污染下一条请求 | `backend_contract_test::late_response_isolation`、`response_matching` |
 | 四角色 `Close()` 幂等、可跨线程唤醒阻塞 I/O；此后返回 `kClosed` | `backend_contract_test::close_and_deadline`、`fake_transport_test` |
@@ -209,7 +209,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 同键多记录、按 `backend` 过滤、按独立 `id` 注销 | `registry_contract_test::multi_record_and_backend_filter`、`discovery_test` |
 | 两个同通道 Reader 分属不同 Node，删一个不影响另一个 | `registry_contract_test::two_readers_isolated_deletion` |
 | Reader 启动后新增 Writer 能被最终发现 | `registry_contract_test::writer_added_after_reader_starts` |
-| Watch 一致初始快照与后续完整快照；`Clear()` 后迟到注销为 no-op 且可重启 | `registry_contract_test`、`clear_wait_test`、`discovery_test`、`review_regression_test` |
+| Watch 一致初始快照与后续完整快照；`Clear()` 后迟到注销为 no-op 且可重启 | `registry_contract_test`、`clear_wait_test`、`discovery_test`、`lifecycle_regression_test` |
 | 漏掉注销广播后，定期对账以权威空快照移除过期记录；查询失败时保留本地记录 | `follower_reconcile_delete`、`follower_reconcile_query_fail`（`tests/contract/follower_reconcile_test.cpp`） |
 | 并发创建同名端点只有一次成功，其余返回 `kDuplicate`；释放后可重建 | `duplicate_test`（`concurrent_duplicate`） |
 | 广播帧字段转义：名称含 `\|` 与 `\` 时按原样落表，且不终止发现线程 | `follower_reconcile_escaped_name` |

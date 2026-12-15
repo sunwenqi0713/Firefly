@@ -50,7 +50,7 @@
 | 验收矩阵 / 验收快照 | `旧: docs/acceptance-matrix.md` | 保留「契约 → 守护测试」映射（去提交号）并入 `architecture/contracts.md` 附录，原件移出 |
 | 逐批提交清单 / 里程碑流水 | `旧: docs/release-notes.md` §二、§三、§六 | 移出，转 `git tag` 注释与 GitHub Releases |
 | 排障草稿 / 临时日志 | 当前无（历史排障结论已沉淀进 `known-gaps.md`） | 禁止入库，只留结论 |
-| 会议记录 / 审查意见 | 当前无（审查结论已被 `review_regression_test` 固化） | 禁止入库，转 Issue 或测试用例 |
+| 会议记录 / 审查意见 | 当前无（历史审查结论已被 `lifecycle_regression_test` 固化） | 禁止入库，转 Issue 或测试用例 |
 
 ### 1.2 分类表（逐文件）
 

@@ -19,7 +19,7 @@
 namespace firefly {
 namespace detail {
 
-struct IEndpointFactory;
+class IEndpointFactory;
 class IRegistry;
 
 // 注入载体。字段为空时由 ResolveInjection 从默认组装补齐。

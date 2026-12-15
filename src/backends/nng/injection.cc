@@ -1,4 +1,6 @@
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 
 #include <map>
 #include <memory>

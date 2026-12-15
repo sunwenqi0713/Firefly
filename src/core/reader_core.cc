@@ -13,7 +13,9 @@
 
 #include "firefly/common/log.h"
 #include "core/instance_state.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "core/shutdown_manager.h"
 
 namespace firefly {
@@ -144,7 +146,7 @@ struct ReaderCore final : ReaderHandle {
             dropped_count_.fetch_add(1, std::memory_order_relaxed);
           }
         } catch (const std::exception& e) {
-          // 阶段二既有契约：异常不传播，记录 what() 与 channel。
+          // 回调异常不传播，记录 what() 与 channel。
           FY_ERROR("reader[%s]: callback threw: %s",
                    config.channel_name.c_str(), e.what());
         } catch (...) {
@@ -158,7 +160,7 @@ struct ReaderCore final : ReaderHandle {
         continue;  // 回调模式不缓存
       }
 
-      // Observe 模式：实时深度由 qos_profile.depth 决定（阶段三统一）。
+      // Observe 模式：实时深度由 qos_profile.depth 决定。
       std::lock_guard<std::mutex> lock(queue_mutex_);
       std::uint32_t depth = history_depth_.load(std::memory_order_relaxed);
       if (depth == 0) depth = 1;
@@ -209,7 +211,7 @@ struct ReaderCore final : ReaderHandle {
   // 实例上的登记令牌（0 = 未登记或已注销）。
   InstanceState::RegistrationToken hook_token_ = 0;
   InstanceState::RegistrationToken waiter_token_ = 0;
-  // 数据面后端标识：注册打标与 Watch/Has 过滤都用它（见 G2 契约）。
+  // 数据面后端标识：注册打标与 Watch/Has 过滤都用它。
   std::string backend_;
   OnBytesFunc on_bytes;
 

@@ -1,4 +1,4 @@
-// rpc_reconnect_test.cpp：真实 NNG 下的「重连与重发」语义（第二批 2.2）。
+// rpc_reconnect_test.cpp：真实 NNG 下的「重连与重发」语义。
 //
 // req0 默认带可靠重发：REQ_RESENDTIME 到期或**对端断连**时会再发一次同一个
 // 请求，那会让同一次调用二次进入服务端 handler。Firefly 不要求业务幂等，

@@ -15,7 +15,9 @@
 #include <utility>
 #include <vector>
 
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "firefly/node/node.h"
 #include "test_messages.pb.h"
 

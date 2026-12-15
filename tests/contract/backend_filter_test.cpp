@@ -1,4 +1,4 @@
-// G2 回归：注册、发现快照、对端存在性与就绪判定使用同一后端规则。
+// 回归：注册、发现快照、对端存在性与就绪判定使用同一后端规则。
 //
 // 分两层验证，都用当前构建的默认注入（ON=NNG，OFF=内存），因此同一份断言
 // 同时覆盖两种后端实现：
@@ -13,7 +13,8 @@
 #include <utility>
 #include <vector>
 
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
 #include "firefly/firefly.h"
 #include "test_messages.pb.h"
 
@@ -162,7 +163,7 @@ int TestCoreSelection() {
 }  // namespace
 
 int main() {
-  // A 段要用进程级注册中心，先 Init 让默认注入就位。
+  // 发现过滤用例要用进程级注册中心，先 Init 让默认注入就位。
   firefly::Init("backend_filter_test");
   TestRegistryFiltering();
   const int rc = TestCoreSelection();

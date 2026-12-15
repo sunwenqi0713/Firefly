@@ -1,4 +1,4 @@
-# Firefly 下游消费方（第一批 1.4 门禁）。
+# Firefly 下游消费方（安装与集成门禁）。
 #
 # 由 scripts/check_install.sh 驱动，覆盖两种接入方式与两个 target：
 #   -DFIREFLY_CONSUME_MODE=package|subdirectory

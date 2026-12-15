@@ -1,4 +1,4 @@
-// 3.1 RPC 基准：串行单调用、多 Client 并发、服务重启后的恢复。
+// RPC 基准：串行单调用、多 Client 并发、服务重启后的恢复。
 //
 // 口径：
 //   - 每个 Client 是一个独立 Node：Core 对同一 Node 的同名 Client 查重，

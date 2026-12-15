@@ -3,7 +3,7 @@
 - **状态**：Accepted
 - **日期**：2026-12-08
 - **决策者**：架构 owner、Core owner、后端 owner
-- **关联代码**：`include/firefly/init.h`、`include/firefly/runtime.h`（新增）、`src/runtime/{init.cc,runtime.cc}`、`src/core/{injection.h,runtime.h,interfaces.h}`、`src/backends/nng/{injection.cc,registry.cc,registry.h}`、`src/backends/memory/{injection.cc,registry.cc,transport.cc}`、`tests/integration/run_interop_pair.py`
+- **关联代码**：`include/firefly/init.h`、`include/firefly/runtime.h`（新增）、`src/runtime/{init.cc,runtime.cc}`、`src/core/{injection.h,shutdown_manager.h,instance_state.h,transport.h,registry.h}`、`src/backends/nng/{injection.cc,registry.cc,registry.h}`、`src/backends/memory/{injection.cc,registry.cc,transport.cc}`、`tests/integration/run_interop_pair.py`
 - **取代**：—
 
 ## 背景

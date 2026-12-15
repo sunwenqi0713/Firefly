@@ -5,7 +5,7 @@
 #   1) 默认 ON（NNG）配置 + 构建 + 全量 ctest -jN（含共享契约内存/NNG 双实例）
 #   2) 跨进程互测确认（用例数取自 CTest 注册表：发现 / Pub/Sub / RPC / 旧版互操作，独立端口，并行安全）
 #   3) 头文件依赖跟踪探针（ninja -t deps 记录项目头、改时间戳必重编译、无改动不再构建）
-#   4) 从 ON 的 vcpkg_installed 剥离 NNG，构造独立依赖前缀（构建拆分方案）
+#   4) 从 ON 的 vcpkg_installed 剥离 NNG，构造独立依赖前缀
 #   5) FIREFLY_WITH_NNG=OFF（无 NNG 环境）配置 + 构建 + 全量测试
 #   6) 安装与下游消费门禁（find_package / add_subdirectory、C++17 接口、BUILD_TESTING=OFF、NNG OFF）
 #
@@ -24,7 +24,7 @@
 #   bash scripts/verify.sh --skip-deps         # 跳过头文件依赖跟踪探针
 #   bash scripts/verify.sh --skip-install      # 跳过安装与下游消费门禁
 #
-# 退出码：任一阶段失败即非 0；成功时打印两条路径的测试统计。
+# 退出码：任一步骤失败即非 0；成功时打印两条路径的测试统计。
 
 set -euo pipefail
 

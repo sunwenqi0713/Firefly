@@ -90,7 +90,7 @@ int main() {
   // ---------- 服务 Shutdown 后不可用 ----------
   service->Shutdown();
   if (client->WaitForService(std::chrono::milliseconds(300))) return 70;
-  // 阶段二：同名 Client 在单 Node 内查重，重复创建返回 kDuplicate；
+  // 同名 Client 在单 Node 内查重，重复创建返回 kDuplicate；
   // DeleteClient 回收名字后可重建（新契约，见 duplicate/endpoint_lifecycle 测试）。
   auto dup_client = node->CreateClient<CalcRequest, CalcResponse>("calc");
   if (dup_client || dup_client.code != firefly::ErrorCode::kDuplicate) return 71;

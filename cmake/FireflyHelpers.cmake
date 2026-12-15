@@ -12,7 +12,7 @@ function(configure_firefly_object target)
 endfunction()
 
 # 公开边界自检：对外 target 的 INTERFACE include 只能是 include/。若日后有人
-# 把 src/ 加回 PUBLIC，配置阶段直接失败，避免"消费者悄悄依赖私有布局"。
+# 把 src/ 加回 PUBLIC，配置时直接失败，避免"消费者悄悄依赖私有布局"。
 function(firefly_assert_public_includes target)
   if(NOT TARGET ${target})
     return()

@@ -1,4 +1,4 @@
-// message_traits_test.cpp：schema 演进规则的测试期校验（阶段三任务 5-13）。
+// message_traits_test.cpp：schema 演进规则的测试期校验。
 // 规则：新增字段必须 optional；required 会破坏演进，本测试断言无 required 字段。
 // 不实现运行时版本协商；TypeName() 仍为 full_name()，不含版本号。
 #include <string>
@@ -32,7 +32,7 @@ int main() {
   if (MessageTraits<Chatter>::TypeName() != "firefly.test.Chatter") return 4;
   if (MessageTraits<CalcRequest>::TypeName() != "firefly.test.CalcRequest") return 5;
 
-  // 空载荷 = 全默认字段消息，仍是合法输入（阶段一契约）
+  // 空载荷 = 全默认字段消息，仍是合法输入
   Chatter decoded;
   if (!MessageTraits<Chatter>::Deserialize("", &decoded)) return 6;
   if (decoded.seq() != 0 || !decoded.content().empty()) return 7;

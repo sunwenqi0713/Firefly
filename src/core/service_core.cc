@@ -11,7 +11,9 @@
 
 #include "firefly/common/log.h"
 #include "core/instance_state.h"
-#include "core/interfaces.h"
+#include "core/injection.h"
+#include "core/registry.h"
+#include "core/transport.h"
 #include "core/rpc_frame.h"
 #include "core/shutdown_manager.h"
 
@@ -216,7 +218,7 @@ struct ServiceCore final : ServiceHandle {
   // 实例上的登记令牌（0 = 未登记或已注销）。
   InstanceState::RegistrationToken hook_token_ = 0;
   InstanceState::RegistrationToken waiter_token_ = 0;
-  // 数据面后端标识：注册打标用（见 G2 契约）。
+  // 数据面后端标识：注册打标用。
   std::string backend_;
   EndpointRecordId record_id_ = 0;
   OnRequestFunc on_request;

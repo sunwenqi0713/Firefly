@@ -1,4 +1,4 @@
-// port_allocation_test.cpp：数据端点由操作系统分配端口（第一批 1.2）。
+// port_allocation_test.cpp：数据端点由操作系统分配端口。
 //
 // 覆盖：
 //   1) 并行创建多个 Writer / Service，登记到发现中心的地址都是可拨号的

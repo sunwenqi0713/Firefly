@@ -27,7 +27,7 @@
 namespace firefly {
 namespace discovery {
 
-// 2.1 阶段 B：REP 连接归属。
+// REP 连接归属。
 // pipe 事件回调运行在 NNG 自己的任务上下文里，不能调用任何 NNG 函数
 // （会与 socket 锁重入死锁），也不适合在这里分配内存或阻塞。因此回调只做
 // 两处原子自增加一次定长环写入；队列满时置 lost，REP 线程放弃本轮回收。
@@ -124,11 +124,11 @@ struct Registry::Impl {
   std::atomic<std::uint64_t> reconcile_ok_{0};
   std::atomic<std::uint64_t> reconcile_failed_{0};
   std::atomic<std::uint64_t> probe_failed_{0};
-  // 2.1：因失联而当选的次数（首次启动即为主实例不计），以及当选时重放的
+  // 因失联而当选的次数（首次启动即为主实例不计），以及当选时重放的
   // 本地记录条数。都在竞选线程内递增。
   std::atomic<std::uint64_t> elections_{0};
   std::atomic<std::uint64_t> replayed_{0};
-  // 2.1 阶段 B：因连接断开而回收的记录条数（只计主实例主动删的）。
+  // 因连接断开而回收的记录条数（只计主实例主动删的）。
   std::atomic<std::uint64_t> reclaimed_{0};
 };
 
@@ -136,7 +136,7 @@ namespace internal {
 
 constexpr char kDefaultBackend[] = "nng";
 constexpr int kReqTimeoutMs = 500;
-// 从实例的失联检测与竞选（2.1）。探活用 QLIST 查一个不会被注册的名字：
+// 从实例的失联检测与竞选。探活用 QLIST 查一个不会被注册的名字：
 // 无副作用，旧版主实例也支持，成功即为"主实例能应答"。
 constexpr char kProbeName[] = "__firefly_registry_probe__";
 
