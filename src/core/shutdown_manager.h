@@ -1,5 +1,5 @@
-#ifndef FIREFLY_CORE_RUNTIME_H_
-#define FIREFLY_CORE_RUNTIME_H_
+#ifndef FIREFLY_CORE_SHUTDOWN_MANAGER_H_
+#define FIREFLY_CORE_SHUTDOWN_MANAGER_H_
 
 #include <atomic>
 #include <chrono>
@@ -92,4 +92,4 @@ class ShutdownManager {
 }  // namespace runtime
 }  // namespace firefly
 
-#endif  // FIREFLY_CORE_RUNTIME_H_
+#endif  // FIREFLY_CORE_SHUTDOWN_MANAGER_H_

@@ -13,7 +13,7 @@
 #include "core/instance_state.h"
 #include "core/interfaces.h"
 #include "core/rpc_frame.h"
-#include "core/runtime.h"
+#include "core/shutdown_manager.h"
 
 namespace firefly {
 namespace detail {

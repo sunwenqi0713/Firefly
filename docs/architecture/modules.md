@@ -29,7 +29,7 @@
 | `firefly_core_objects`（OBJECT） | `src/core/*_core.cc`、`node.cc`、`instance_state.cc`、`endpoint_id.cc`、`log.cc`、`rpc_frame.h`、`src/runtime/*.cc` | protobuf、Threads |
 | `firefly_memory_role_objects`（OBJECT） | `src/backends/memory/{transport,registry}.cc` | protobuf、Threads |
 | `firefly_memory_injection_objects`（OBJECT） | `src/backends/memory/injection.cc` | 同上 |
-| `firefly_nng_role_objects`（OBJECT，仅 ON） | `src/backends/nng/{transport,registry}.cc`、`net.h` | `nng::nng` |
+| `firefly_nng_role_objects`（OBJECT，仅 ON） | `src/backends/nng/transport.cc`、`src/backends/nng/registry*.cc`、`net.h` | `nng::nng` |
 | `firefly_nng_injection_objects`（OBJECT，仅 ON） | `src/backends/nng/injection.cc` | `nng::nng` |
 | `firefly_core`（STATIC） | Core object + 内存角色 object + 内存注入 object | 无 NNG，可独立检查 |
 | `firefly_nng`（STATIC，仅 ON） | NNG 角色 object + NNG 注入 object | `nng::nng` |

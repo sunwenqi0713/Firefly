@@ -90,7 +90,10 @@ configure_firefly_object(firefly_memory_injection_objects)
 if(FIREFLY_WITH_NNG)
   add_library(firefly_nng_role_objects OBJECT
       src/backends/nng/transport.cc
-      src/backends/nng/registry.cc)
+      src/backends/nng/registry.cc
+      src/backends/nng/registry_wire.cc
+      src/backends/nng/registry_reclaim.cc
+      src/backends/nng/registry_campaign.cc)
   configure_firefly_object(firefly_nng_role_objects)
   target_link_libraries(firefly_nng_role_objects PUBLIC
       nng::nng protobuf::libprotobuf)

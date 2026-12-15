@@ -4,7 +4,7 @@
 
 #include "core/injection.h"
 #include "core/instance_state.h"
-#include "core/runtime.h"
+#include "core/shutdown_manager.h"
 #include "firefly/common/log.h"
 
 namespace firefly {

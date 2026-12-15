@@ -2,7 +2,7 @@
 
 本文描述跨进程实际传输的字节格式。它是**协议层**的唯一权威文档；错误码语义见 [contracts.md](contracts.md)，后端实现位置见 [modules.md](modules.md)。
 
-事实源：`src/core/rpc_frame.h`（FFRP 帧）、`src/backends/nng/registry.cc`（发现文本协议）。
+事实源：`src/core/rpc_frame.h`（FFRP 帧）、`src/backends/nng/registry_wire.cc`（发现文本协议，实现自 registry.cc 拆出）。
 
 ## 1. 三套线格式
 
@@ -101,6 +101,6 @@ Follower 丢弃字段不足、`kind` 未知或 `id` 非法的帧，只损失该�
 ## 5. 改协议的流程
 
 1. 先写 ADR（跨模块契约变更，见 [decisions/README.md](../decisions/README.md) 的准入条件）。
-2. 改本文件与 `src/core/rpc_frame.h` 或 `src/backends/nng/registry.cc`，**同一 PR**。
+2. 改本文件与 `src/core/rpc_frame.h` 或 `src/backends/nng/registry_wire.cc`，**同一 PR**。
 3. 补跨进程用例，并确认旧版进程仍能互通；不能互通时必须在 ADR 中写明破坏窗口与迁移方式。
 4. 更新 [known-gaps.md](known-gaps.md)：若引入新的未闭合项，加一行。

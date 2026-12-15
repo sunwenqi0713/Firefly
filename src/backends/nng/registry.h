@@ -49,7 +49,7 @@ const char* KindToString(Kind k);
 // - 第一个成功 bind 的进程为主注册中心（REP 服务端 + PUB 广播）；
 // - 其余进程为从实例（REQ 查询/注册 + SUB 接收广播）；
 // - 空域名表示默认域，请求不带域声明行，与旧版线协议逐字节一致。
-// 实现见 registry.cc（基于 NNG）。记录模型与 Watch 快照语义见 interfaces.h
+// 实现见同目录 registry*.cc（基于 NNG）。记录模型与 Watch 快照语义见 interfaces.h
 // 的 IRegistry 契约注释；Stop 保留给发现层单测与 Clear 使用。
 class Registry final : public IRegistry {
  public:

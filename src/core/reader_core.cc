@@ -14,7 +14,7 @@
 #include "firefly/common/log.h"
 #include "core/instance_state.h"
 #include "core/interfaces.h"
-#include "core/runtime.h"
+#include "core/shutdown_manager.h"
 
 namespace firefly {
 namespace detail {
