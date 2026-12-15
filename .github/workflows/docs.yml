@@ -33,7 +33,7 @@ jobs:
       # 站内链接与锚点、孤儿文档、ADR 索引一致性、失效标签、
       # README 行数、docs/api 未入库、禁用词文件名
       - name: 结构与内容检查
-        run: python scripts/check_docs.py --strict
+        run: python tools/check_docs.py --strict
 
       - name: 安装 Doxygen 并校验版本
         shell: bash
@@ -95,4 +95,4 @@ jobs:
           python-version: "3.12"
 
       - name: 检查外部链接
-        run: python scripts/check_docs.py --external
+        run: python tools/check_docs.py --external

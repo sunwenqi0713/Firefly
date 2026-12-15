@@ -13,8 +13,8 @@
   7. 建议项：文件名禁用词（--strict 时升级为失败）
 
 用法：
-    python scripts/check_docs.py           # 只让「必需」项导致失败
-    python scripts/check_docs.py --strict  # 「建议」项也导致失败
+    python tools/check_docs.py           # 只让「必需」项导致失败
+    python tools/check_docs.py --strict  # 「建议」项也导致失败
 
 退出码：0 通过；1 存在失败项；2 运行环境问题（如不是 git 仓库）。
 """

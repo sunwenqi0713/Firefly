@@ -3,7 +3,7 @@ name: ci
 # 构建、安装与运行门禁（第一批 1.4）。
 # 三个平台作业共用同一套 CMake 入口；失败时保留 CTest 日志与跨进程输出。
 # 两个 sanitizer 作业是阻断门禁：判定 = 用例退出码 + 日志扫描（见
-# scripts/check_sanitizer_log.sh）。抑制项必须由本项目的复现与依赖版本证明，
+# tools/check_sanitizer_log.sh）。抑制项必须由本项目的复现与依赖版本证明，
 # 不允许「为了让流水变绿」加 suppression 或关掉 halt_on_error。
 #
 # 超时口径：ctest 的 TIMEOUT property 优先于命令行 --timeout，所以下面统一加
@@ -352,7 +352,7 @@ jobs:
             echo "没有测试日志（配置或构建先失败），跳过扫描"
             exit 0
           fi
-          bash scripts/check_sanitizer_log.sh ctest-asan.log
+          bash tools/check_sanitizer_log.sh ctest-asan.log
 
       - name: 暴露首错
         if: failure()
@@ -447,7 +447,7 @@ jobs:
             echo "没有测试日志（配置或构建先失败），跳过扫描"
             exit 0
           fi
-          bash scripts/check_sanitizer_log.sh ctest-tsan.log
+          bash tools/check_sanitizer_log.sh ctest-tsan.log
 
       - name: 暴露首错
         if: failure()

@@ -1,4 +1,4 @@
-// endpoint_lifecycle_test.cpp：DeleteXxx + Node 所有权契约（阶段二任务3）。
+// endpoint_lifecycle_test.cpp：DeleteXxx + Node 所有权契约。
 #include <chrono>
 #include <memory>
 #include <string>

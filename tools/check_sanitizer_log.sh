@@ -6,7 +6,7 @@
 # 测试框架把 abort 记成断言失败再正常退出，都能让红变绿。日志里的报告行才是
 # 事实，所以 ctest 跑完再扫一遍日志。
 #
-# 用法：bash scripts/check_sanitizer_log.sh <日志文件> [...]
+# 用法：bash tools/check_sanitizer_log.sh <日志文件> [...]
 #   命中报告 → 打印 file:line 与前后的定位行，以 1 退出；
 #   没命中   → 打印扫描了几个文件，以 0 退出；
 #   文件不存在 → 以 2 退出。门禁里「日志根本没生成」不能算通过，

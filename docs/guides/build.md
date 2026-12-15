@@ -276,7 +276,7 @@ CONFIG，缺 `protobuf::libprotobuf` 时回退 MODULE（发行版开发包）；
 | `linux-tsan` | TSan，内存后端全量（OFF 构建注册的全部用例） | 是 |
 
 失败时保留 `ctest-*.log`、`configure-*.log` 与跨进程输出为构建产物。两个
-sanitizer 作业的判定是**退出码 + 日志扫描**（`scripts/check_sanitizer_log.sh`）：
+sanitizer 作业的判定是**退出码 + 日志扫描**（`tools/check_sanitizer_log.sh`）：
 `halt_on_error=1` 让第一条报告就中止用例，日志扫描兜住「子进程崩溃被驱动忽略」
 这类退出码不可靠的情况。抑制项与 `continue-on-error` 都不作为变绿手段——真出现
 依赖级噪声时，先给出本项目的复现与依赖版本，再登记到

@@ -11,7 +11,7 @@
 | 后端 | [src/backends/nng/](../../src/backends/nng/)、[src/backends/memory/](../../src/backends/memory/) | 分别实现四角色与发现。NNG 地址、socket 操作、协议状态与原始返回码归对应后端 |
 | 运行时 | [src/runtime/](../../src/runtime/) | 进程初始化、关停信号、全局清理、实例装配（`Runtime`）。实例状态机 [instance_state.h](../../src/core/instance_state.h) 是四个 Core 与实例入口共用的关停基础。[InjectionContext](../../src/core/injection.h) 携带工厂、Registry 与实例状态，缺省字段由默认注入补齐 |
 | 测试 | [tests/](../../tests/) | `contract/` 行为契约、`integration/` 端到端与跨进程、`support/` 共享 `.proto` 与消息 |
-| 工具 | [scripts/](../../scripts/)、[tools/](../../tools/) | `verify.sh` 验收、`check_no_leak.py` 公共头泄漏检查 |
+| 工具 | [scripts/](../../scripts/)、[tools/](../../tools/) | `scripts/` 放构建、验收与基准编排入口（`verify.sh`、`check_install.sh`、`bench_*.py`）；`tools/` 放不接触构建目录的静态检查器（`check_no_leak.py` 公共头泄漏、`check_docs.py` 文档门禁、`check_sanitizer_log.sh` 报告扫描） |
 
 ## 2. 依赖约束
 
@@ -38,6 +38,8 @@
 拆成「角色 object」与「注入 object」两层的唯一原因是**注入符号每个后端各一份、最终链接只能出现一份**，而角色 object 需要被同一测试进程显式链接多次（共享契约测试同时构造内存与 NNG 实例）。新增后端时沿用这一结构，见 [guides/adding-backend.md](../guides/adding-backend.md)。
 
 `configure_firefly_object()` 为 object 目标设置**私有** include 根（`include/`、`src/`）与编译选项，目标由 `FIREFLY_BACKEND_OBJECTS` 决定聚合库取哪一套；`firefly` / `firefly_core` / `firefly_nng` 对消费者只暴露 `include/`，需要内部头的测试经 `firefly_internal` 显式声明。
+
+根 `CMakeLists.txt` 只保留库 target、开关、安装与包配置；测试、示例、基准的 target 注册分别在 `tests/CMakeLists.txt`、`examples/CMakeLists.txt`、`benchmarks/CMakeLists.txt`，共用的辅助函数（`configure_firefly_object`、`firefly_assert_public_includes`、`add_firefly_test`、`use_firefly_internal`）在 `cmake/FireflyHelpers.cmake`，路径基准统一取 `FIREFLY_SOURCE_DIR`。
 
 ## 4. 新增文件的落位规则
 

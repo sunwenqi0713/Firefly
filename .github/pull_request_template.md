@@ -19,4 +19,4 @@
 - [ ] 未把过程信息写进仓库：无提交 hash、批次号、Issue/PR 号、审查人姓名、临时版本标记
 - [ ] `README.md` 仍不超过 120 行；没有手工修改 `docs/api/`（该目录是生成产物，不入库）
 
-> 本地先行自检：`python scripts/check_docs.py --strict`，与 CI 的 `docs` 工作流一致。
+> 本地先行自检：`python tools/check_docs.py --strict`，与 CI 的 `docs` 工作流一致。

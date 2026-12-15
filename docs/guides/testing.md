@@ -6,13 +6,13 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型与诊断计数）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义/发现预算）、`domain_isolation_test`（同名域地址约束、记录隔离、端点级数据面隔离）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`message_size_test`（双后端尺寸上限）、`receive_limit_test`（NNG 传输层接收硬上限）、`fake_transport_test`（角色状态映射与接收侧尺寸守卫）、`creation_failure_test`、`endpoint_lifecycle_test` |
-| `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`port_allocation_test`（操作系统分配端口）、`signal_shutdown_test`（POSIX 信号，仅 POSIX 构建）、`interop_helper.cpp` + `run_interop_pair.py` |
+| `tests/contract/` | 行为契约。`backend_contract_test.cpp` 是唯一跨后端共享的契约测试；`concurrency_contract_test`（生命周期/RPC 队列）、`registry_contract_test`（发现记录模型与诊断计数）、`follower_reconcile_test`（Follower 对账删除/查询失败/广播字段转义/发现预算）、`domain_isolation_test`（同名域地址约束、记录隔离、端点级数据面隔离）、`rpc_timing_test`（排队到期/提交点取消/关停唤醒，可控替身固定时序）、`message_size_test`（双后端尺寸上限）、`receive_limit_test`（NNG 传输层接收硬上限）、`fake_transport_test`（角色状态映射与接收侧尺寸守卫）、`creation_failure_test`、`endpoint_lifecycle_test`（DeleteXxx 与 Node 所有权）、`callback_contract_test`（回调异常日志与回调/Observe 互斥） |
+| `tests/integration/` | 端到端与跨进程。`e2e_test`、`reader_test`、`client_test`、`discovery_test`、`port_allocation_test`（操作系统分配端口）、`rpc_reconnect_test`（真实 NNG 的重连、一次投递与服务重建恢复）、`signal_shutdown_test`（POSIX 信号，仅 POSIX 构建）、`interop_helper.cpp` + `run_interop_pair.py` / `run_failover.py` / `run_resync.py` / `run_reclaim.py`（跨进程互测与主从故障转移/重同步/连接回收编排） |
 | `tests/downstream/` | 安装/集成门禁的消费者工程（不是 CTest 用例），由 `scripts/check_install.sh` 驱动 |
 | `tests/support/` | `test_messages.proto` 等共享消息定义 |
-| `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`callback_contract`、`stats`、`shutdown`、`runtime_shutdown`（实例级关停与有界排空）、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`review_regression` |
+| `tests/`（根） | 单点语义：`error_code`、`write_status`、`message_traits`、`callback_context`、`stats`、`shutdown`、`runtime_shutdown`（实例级关停与有界排空）、`clear_wait`、`duplicate`、`empty_message`、`request_cancel`、`rpc_error`、`deprecated_compat`、`header_check`、`review_regression` |
 
-约定：**文件名不用批次号、阶段号**；新增测试按语义命名（`<主题>_test.cpp`）。
+约定：**文件名不用批次号、阶段号**；新增测试按语义命名（`<主题>_test.cpp`）。落位规则：根目录只放单点类型/工具语义测试（错误码、traits、日志、统计口径等不驱动多组件时序的用例）；涉及端点生命周期、回调/派发、跨组件行为与并发时序的放 `tests/contract/`；起真实进程、端到端与跨进程的放 `tests/integration/`。
 
 ## 2. 运行
 
@@ -122,7 +122,7 @@ Windows 仍由 `shutdown_test` 覆盖 API 语义，控制台事件由 `SetConsol
    `halt_on_error=0` 只适合「一次收集全部清单」，不适合门禁。
 2. `-fno-sanitize-recover=all`（ASan 作业）：编译期即禁止从 UB 检查中恢复，
    环境变量被改回 recover 也不影响判定。TSan 没有可恢复检查，不加这条。
-3. `scripts/check_sanitizer_log.sh <ctest 日志>`：扫 `ctest` 日志里的报告行。
+3. `tools/check_sanitizer_log.sh <ctest 日志>`：扫 `ctest` 日志里的报告行。
    退出码在这里不可靠——跨进程用例的 Python 驱动自己判定子进程结果、测试框架
    可能把 abort 记成断言失败再正常退出，都可能把红变成绿。日志里的
    `ERROR: AddressSanitizer` / `runtime error:` / `WARNING: ThreadSanitizer`
@@ -143,7 +143,7 @@ cmake --build build-asan --parallel
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:print_stacktrace=1 \
 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
     ctest --test-dir build-asan --output-on-failure -j 2 --timeout 300 2>&1 | tee ctest-asan.log
-bash scripts/check_sanitizer_log.sh ctest-asan.log
+bash tools/check_sanitizer_log.sh ctest-asan.log
 ```
 
 TSan 同样跑全量，测完前先数一遍注册用例（Linux OFF 构建当前 30 个，见下）：
@@ -157,7 +157,7 @@ cmake --build build-tsan --parallel
 ctest --test-dir build-tsan -N | grep -cE '^ *Test +#[0-9]+'    # 应为 30
 TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
     ctest --test-dir build-tsan --output-on-failure -j 1 --timeout 300 2>&1 | tee ctest-tsan.log
-bash scripts/check_sanitizer_log.sh ctest-tsan.log
+bash tools/check_sanitizer_log.sh ctest-tsan.log
 ```
 
 **范围与抑制项。** 两条 sanitizer 作业都跑内存后端全量：OFF 构建的用例集就是
@@ -181,7 +181,7 @@ TSan 单线程跑：sanitizer 的判定依赖 happens-before 图，`-j` 只省�
 
 | 场景 | 放哪 | 必须 |
 | --- | --- | --- |
-| 新端点行为 / 新错误码路径 | `tests/contract/` 或根目录语义测试 | 断言具体 `ErrorCode`，不写「非零即失败」 |
+| 新端点行为 / 新错误码路径 | `tests/contract/`（跨组件行为）或 `tests/` 根（单点语义） | 断言具体 `ErrorCode`，不写「非零即失败」 |
 | 新后端 | `backend_contract_test.cpp` 加分支 | 与既有实例并列注册，不复制逻辑 |
 | 改动线协议 | `tests/integration/` + `cross_*` | 补一条旧版↔新版用例 |
 | 修复已知差距 | 对应分组 | 用例名体现该场景，并在 [known-gaps.md](../architecture/known-gaps.md) 删行、在 [contracts.md](../architecture/contracts.md) 附录 A 登记 |

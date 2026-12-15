@@ -1,4 +1,4 @@
-// callback_contract_test.cpp：回调异常日志 + 回调/Observe 互斥契约（阶段二任务5）。
+// callback_contract_test.cpp：回调异常日志 + 回调/Observe 互斥契约。
 //
 // 失败时打印「FAIL: check <id> (<名字>) | <现场>」并返回该 id 作为退出码；
 // 一条 PASS 行作为成功标志。ctest 只显示输出不回显退出码，靠 id 定位断言。

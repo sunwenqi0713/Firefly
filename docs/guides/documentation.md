@@ -563,12 +563,12 @@ HTML_OUTPUT            = html
 
 ### 6.3 CI 检查（`.github/workflows/docs.yml`）
 
-除 Doxygen 外的全部检查由 `scripts/check_docs.py` 一项实现，本地与 CI 跑同一条命令，避免两套逻辑漂移。
+除 Doxygen 外的全部检查由 `tools/check_docs.py` 一项实现，本地与 CI 跑同一条命令，避免两套逻辑漂移。
 
 | 检查 | 实现 | 失败条件 | 必需性 |
 | --- | --- | --- | --- |
 | Doxygen 生成 | `doxygen Doxyfile`（`WARN_AS_ERROR=YES`） | 任一 warning：未文档化公开符号、参数名不匹配、`@param` 缺说明 | **必需** |
-| 站内链接与锚点 | `scripts/check_docs.py` | 相对链接指向不存在的路径，或 `#锚点` 在该文件中无对应标题 | **必需** |
+| 站内链接与锚点 | `tools/check_docs.py` | 相对链接指向不存在的路径，或 `#锚点` 在该文件中无对应标题 | **必需** |
 | 孤儿文档 | 同上：`docs/**/*.md` 每个文件必须被 `docs/README.md`、`decisions/README.md` 或其它文档以相对路径引用；两个索引页与 `0000-template.md` 免检（见注 2） | 存在无入链文件 | **必需** |
 | ADR 索引一致性 | 同上：`decisions/[0-9]{4}-*.md` 与 `decisions/README.md` 表格双向比对；排除 `0000-template.md`；校验链接目标文件名、状态取值、以及被取代的 ADR 是否存在 | 文件未登记 / 登记了不存在的文件 / 链接名不符 / 状态非法 | **必需** |
 | 失效标签扫描 | 同上：模式 `@threadsafe`、`阶段[一二三四五]`、`第 ?[0-9] ?批`、`TODO(phase`、`TODO(@`、`FIXME(#`、`@version`，扫描 `docs/**` 与 `include/**` | 有匹配（规范文档自身豁免，见注 1） | **必需** |
@@ -576,7 +576,7 @@ HTML_OUTPUT            = html
 | `docs/history` 不存在 | 同上 | 目录存在（过程记录一律归档到团队 Wiki） | **必需** |
 | README 行数 | 同上：`README.md` ≤120 行 | 超限 | **必需** |
 | 禁用词文件名 | 同上：文件名匹配 `notes\|misc\|tmp\|draft\|v2\|final\|old` | 有匹配（`--strict` 时升级为失败，CI 使用严格模式） | 建议 |
-| 外链巡检 | `scripts/check_docs.py --external`，每周一定时执行 | 不阻断 PR，只在运行日志告警 | 建议 |
+| 外链巡检 | `tools/check_docs.py --external`，每周一定时执行 | 不阻断 PR，只在运行日志告警 | 建议 |
 
 **注 1（规范文档豁免）**：`docs/guides/documentation.md` 为说明规则必须引用反例词（3.3 表格的 `@threadsafe`、3.6 的 `阶段一`/`TODO(phase4)`），不豁免则首次跑 CI 必然失败。脚本对该文件**整文件豁免**；若日后该文件变长、担心豁免掩盖真实违规，改用标记区间豁免：
 
