@@ -1,0 +1,63 @@
+{
+  "tool": "bench_rpc",
+  "schema": 1,
+  "env": {
+    "backend": "nng",
+    "build_type": "Release",
+    "compiler": "MSVC 194435209",
+    "os": "Windows 10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "cores": 16,
+    "commit": "45299a3",
+    "firefly_version": "0.1.0",
+    "protobuf_version": "6.33.4",
+    "nng_version": "1.11.0"
+  },
+  "params": {
+    "mode": "inproc",
+    "clients": 4,
+    "calls_per_client": 200,
+    "size": 64,
+    "timeout_ms": 2000,
+    "restart": false,
+    "service": "bench/echo"
+  },
+  "result": {
+    "calls": 800,
+    "ok": 800,
+    "timeout": 0,
+    "error": 0,
+    "success_rate": 1,
+    "elapsed_s": 0.0172441,
+    "qps": 46392.7,
+    "restart_performed": false,
+    "latency_us": {
+      "samples": 800,
+      "mean": 83.442,
+      "p50": 78.7,
+      "p95": 125.265,
+      "p99": 166.026,
+      "max": 371.2
+    }
+  },
+  "resources": {
+    "before": {
+      "cpu_s": 0.03125,
+      "rss_bytes": 12480512,
+      "threads": 49,
+      "handles": 221,
+      "valid": true
+    },
+    "after": {
+      "cpu_s": 0.140625,
+      "rss_bytes": 12546048,
+      "threads": 49,
+      "handles": 221,
+      "valid": true
+    }
+  },
+  "notes": [
+    "latency covers successful calls only and is same-host"
+  ]
+}

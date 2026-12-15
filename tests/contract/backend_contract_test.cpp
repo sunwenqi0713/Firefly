@@ -148,6 +148,156 @@ int TestCloseAndDeadline(const std::shared_ptr<InjectionContext>& ctx) {
   return 0;
 }
 
+// ---------- requester 阻塞在 Exchange 时跨线程 Close：< 100 ms 返回 kClosed ----------
+// 这是收帧改阻塞后的真正守卫：rpc_timing_test::shutdown_releases_inflight 用的是假
+// requester（CountingRequester::kBlockUntilClosed），守的是 Core 的兑现路径，
+// 对「NNG 适配器内部改成阻塞收发后收帧/关停还能不能被唤醒」完全无感。
+// 应答端收下请求但不应答，让 requester 停在接收等待里，再从另一线程 Close。
+int TestRequesterCloseWakesExchange(
+    const std::shared_ptr<InjectionContext>& ctx) {
+  auto endpoints = ctx->endpoints;
+  auto responder = endpoints->CreateResponder();
+  if (!responder) return 210;
+  std::string endpoint;
+  if (responder->Bind(&endpoint, nullptr) != TransferStatus::kOk) return 211;
+
+  std::promise<std::string> got_request;
+  auto got_request_future = got_request.get_future();
+  std::thread srv([&] {
+    std::string request;
+    std::unique_ptr<firefly::detail::ReplyToken> token;
+    if (responder->Receive(&request, &token,
+                           std::chrono::steady_clock::now() + 5s) ==
+        TransferStatus::kOk) {
+      got_request.set_value(request);
+    }
+    // 不应答：token 随作用域析构，请求留在等待方。
+  });
+
+  auto requester = endpoints->CreateRequester();
+  if (!requester) {
+    responder->Close();
+    srv.join();
+    return 212;
+  }
+  std::promise<TransferStatus> done;
+  auto done_future = done.get_future();
+  std::thread caller([&] {
+    std::string response;
+    done.set_value(requester->Exchange(
+        endpoint, "req", std::chrono::steady_clock::now() + 2s, &response));
+  });
+
+  int result = 0;
+  if (got_request_future.wait_for(2s) != std::future_status::ready) {
+    result = 213;
+  } else if (got_request_future.get() != "req") {
+    result = 214;  // 已确认请求到达应答端，requester 停在接收等待
+  } else {
+    const auto started = std::chrono::steady_clock::now();
+    requester->Close();
+    requester->Close();  // 幂等
+    if (done_future.wait_for(100ms) != std::future_status::ready) {
+      requester->Close();  // 再试一次，避免失败路径上 join 卡满预算
+      result = 215;
+    } else {
+      const auto elapsed = std::chrono::steady_clock::now() - started;
+      if (elapsed > 100ms) result = 216;
+      if (done_future.get() != TransferStatus::kClosed) result = 217;
+    }
+  }
+  caller.join();
+  responder->Close();
+  srv.join();
+  return result;
+}
+
+// ---------- 最短复现（G15）：同步往返不得被固定等待切片拖慢 ----------
+// 旧实现用「非阻塞 nng_recv/nng_send + 20 ms 定时等待切片」轮询：应答端取请求
+// 与 requester 收应答各要等自己的切片，一次往返实测 p50 40–55 ms（POSIX 上也
+// 不低于一个切片的 20 ms）；阻塞收发后同一往返约 50–100 µs。这里只用两端角色
+// 做最小 echo 往返，不经过 Node/Registry/编解码；预热一次排除建连，再测 5 次取
+// 最小的一次与 10 ms 比较——旧实现最短也 ≥ 20 ms，必红；新实现留有两个数量级
+// 余量。取最小值而非均值：偶发调度抖动只会让某一次变慢，不应让用例假红。
+int TestRoundTripNotPollBound(const std::shared_ptr<InjectionContext>& ctx) {
+  constexpr int kRounds = 5;
+  constexpr auto kSliceFloorGuard = std::chrono::milliseconds(10);
+
+  auto endpoints = ctx->endpoints;
+  auto responder = endpoints->CreateResponder();
+  if (!responder) return 220;
+  std::string endpoint;
+  if (responder->Bind(&endpoint, nullptr) != TransferStatus::kOk) return 221;
+
+  // 预热 1 次 + 5 次测量；应答端逐条回显，不解析负载。
+  std::atomic<bool> server_failed{false};
+  std::thread srv([&] {
+    for (int i = 0; i <= kRounds; ++i) {
+      std::string request;
+      std::unique_ptr<firefly::detail::ReplyToken> token;
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      if (responder->Receive(&request, &token, deadline) !=
+              TransferStatus::kOk ||
+          responder->Reply(std::move(token), request, deadline) !=
+              TransferStatus::kOk) {
+        server_failed.store(true, std::memory_order_relaxed);
+        return;
+      }
+    }
+  });
+
+  int result = 0;
+  auto requester = endpoints->CreateRequester();
+  if (!requester) {
+    result = 222;
+  } else {
+    std::string response;
+    const auto exchange = [&](const char* payload) {
+      response.clear();
+      return requester->Exchange(endpoint, payload,
+                                 std::chrono::steady_clock::now() + 5s,
+                                 &response) == TransferStatus::kOk &&
+             response == payload;
+    };
+    if (!exchange("warmup")) {
+      result = 223;
+    } else {
+      auto best = std::chrono::steady_clock::duration::max();
+      for (int i = 0; i < kRounds && result == 0; ++i) {
+        const auto started = std::chrono::steady_clock::now();
+        const bool ok = exchange("ping");
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        if (!ok) {
+          result = 224;
+        } else if (elapsed < best) {
+          best = elapsed;
+        }
+      }
+      if (result == 0 && best > kSliceFloorGuard) {
+        const auto best_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(best).count();
+        const auto guard_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                kSliceFloorGuard)
+                .count();
+        std::printf(
+            "backend_contract: roundtrip min %lld us > %lld ms "
+            "(timed-wait slice still in path?)\n",
+            static_cast<long long>(best_us),
+            static_cast<long long>(guard_ms));
+        result = 225;
+      }
+    }
+    requester->Close();
+  }
+  responder->Close();
+  srv.join();
+  if (result == 0 && server_failed.load(std::memory_order_relaxed)) {
+    result = 226;
+  }
+  return result;
+}
+
 // ---------- 排队中取消：服务端 0 次执行 ----------
 int TestCancelledRequest(const std::string& backend,
                          const std::shared_ptr<InjectionContext>& ctx) {
@@ -372,7 +522,10 @@ int main(int argc, char** argv) {
     const char* name;
     int (*fn)(const std::shared_ptr<InjectionContext>&);
   };
-  const RoleCase role_cases[] = {{"close_and_deadline", TestCloseAndDeadline}};
+  const RoleCase role_cases[] = {
+      {"close_and_deadline", TestCloseAndDeadline},
+      {"requester_close_wakes_exchange", TestRequesterCloseWakesExchange},
+      {"roundtrip_not_poll_bound", TestRoundTripNotPollBound}};
   const Case cases[] = {
       {"cancelled_request", TestCancelledRequest},
       {"absolute_deadline", TestAbsoluteDeadline},

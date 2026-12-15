@@ -236,82 +236,93 @@ class NngReplyToken final : public ReplyToken {
   std::uint64_t sequence_;
 };
 
-// 轮询切片：NNG 没有可用的完成通知，所有"等到某个时刻"都用它把等待切成
-// 短段，段间检查 closed。对端因此最多需要一个切片才能取走一帧——应答端关停
-// 时给最后一帧的刷出窗口以它为单位（见 NngResponder::FlushRecentReply）。
-constexpr int kPollSliceMs = 20;
-
-void WaitSlice(std::condition_variable& cv, std::unique_lock<std::mutex>& lock,
-               Deadline deadline, const std::atomic<bool>& closed) {
-  const int left = RemainingMs(deadline);
-  if (left <= 0) return;
-  cv.wait_for(lock, std::chrono::milliseconds(std::min(left, kPollSliceMs)),
-              [&closed] { return closed.load(std::memory_order_acquire); });
-}
+// 剩余预算一律通过 socket 超时选项（SENDTIMEO / RECVTIMEO）在每次阻塞调用
+// 之前下发，并就地阻塞在 NNG 调用上，由数据到达/关闭直接唤醒；不再有
+// "非阻塞调用 + 短切片定时等待"的轮询循环。注意 NNG 的定时器受系统计时
+// 粒度影响（Windows 上 5 ms 实际 6–26 ms、p50 约 15.6 ms），只影响超时/截止
+// 路径的唤醒精度，成功路径由数据到达唤醒、不经过定时器。
 
 class NngRequester final : public RpcRequester {
  public:
   ~NngRequester() override { Close(); }
 
+  // Exchange 由 ClientCore 的单 I/O 执行者调用，本身已独占一条线程；因此直接
+  // 在调用线程上阻塞收发即可，不需要再为 requester 起常驻 I/O 线程。阻塞
+  // 收发期间不持 io_mutex_，Close() 才能从另一线程拿到锁并 nng_close，以
+  // NNG_ECLOSED 取消挂起操作。
   TransferStatus Exchange(const std::string& endpoint, const std::string& request,
                           Deadline deadline, std::string* response) override {
     if (response == nullptr) return TransferStatus::kInvalidArgument;
     if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
 
-    // 发送阶段：EAGAIN 表示本次 send 未发生，可安全重试同一请求。
+    // 发送阶段：nng_send 阻塞，剩余预算通过 SENDTIMEO 下发。EAGAIN / 超时
+    // 都表示本次 send 未发生，可安全重试同一请求（超时由循环顶部的剩余预算
+    // 判定，耗尽即标记失配并返回 kTimeout）。
     for (;;) {
       if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-      if (RemainingMs(deadline) <= 0) {
+      const int left = RemainingMs(deadline);
+      if (left <= 0) {
         MarkBroken();
         return TransferStatus::kTimeout;
       }
-      int r = 0;
+      nng_socket sock{0};
       {
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
         TransferStatus ready = EnsureSocketLocked(endpoint);
         if (ready != TransferStatus::kOk) return ready;
-        r = nng_send(sock_->Socket(), const_cast<char*>(request.data()),
-                     request.size(), NNG_FLAG_NONBLOCK);
+        const int set_r =
+            nng_socket_set_ms(sock_->Socket(), NNG_OPT_SENDTIMEO, left);
+        if (set_r != 0) {
+          broken_ = true;
+          return MapNngStatus(set_r);
+        }
+        sock = sock_->Socket();
       }
+      const int r = nng_send(sock, const_cast<char*>(request.data()),
+                             request.size(), 0);
       TransferStatus status = MapNngStatus(r);
       if (status == TransferStatus::kOk) break;
-      if (status != TransferStatus::kWouldBlock) {
-        MarkBroken();
-        return status;
-      }
-      std::unique_lock<std::mutex> wait_lock(wait_mutex_);
-      WaitSlice(cv_, wait_lock, deadline, closed_);
+      if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
+      if (status == TransferStatus::kTimeout) continue;
+      MarkBroken();
+      return status;
     }
 
-    // 接收阶段：REQ 单在途由 Core 的单执行者保证；超时后标记连接失配，
-    // 下次 Exchange 重建 socket，避免把迟到的响应配给后续请求。
+    // 接收阶段：nng_recv 阻塞，由 NNG 在帧到达时直接唤醒。REQ 单在途由
+    // Core 的单执行者保证；超时后标记连接失配，下次 Exchange 重建 socket，
+    // 避免把迟到的响应配给后续请求。
     for (;;) {
       if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-      if (RemainingMs(deadline) <= 0) {
+      const int left = RemainingMs(deadline);
+      if (left <= 0) {
         MarkBroken();
         return TransferStatus::kTimeout;
       }
-      void* data = nullptr;
-      size_t size = 0;
-      int r = 0;
+      nng_socket sock{0};
       {
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-        r = nng_recv(sock_->Socket(), &data, &size,
-                     NNG_FLAG_ALLOC | NNG_FLAG_NONBLOCK);
+        if (!sock_) return TransferStatus::kIoError;
+        const int set_r =
+            nng_socket_set_ms(sock_->Socket(), NNG_OPT_RECVTIMEO, left);
+        if (set_r != 0) {
+          broken_ = true;
+          return MapNngStatus(set_r);
+        }
+        sock = sock_->Socket();
       }
+      void* data = nullptr;
+      size_t size = 0;
+      const int r = nng_recv(sock, &data, &size, NNG_FLAG_ALLOC);
       if (r == 0) {
         response->assign(static_cast<char*>(data), size);
         nng_free(data, size);
         return TransferStatus::kOk;
       }
       TransferStatus status = MapNngStatus(r);
-      if (status == TransferStatus::kWouldBlock) {
-        std::unique_lock<std::mutex> wait_lock(wait_mutex_);
-        WaitSlice(cv_, wait_lock, deadline, closed_);
-        continue;
-      }
+      if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
+      if (status == TransferStatus::kTimeout) continue;  // 下一轮按剩余预算重算
       MarkBroken();
       return status;
     }
@@ -323,7 +334,6 @@ class NngRequester final : public RpcRequester {
       std::lock_guard<std::mutex> lock(io_mutex_);
       if (sock_) sock_->Close();
     }
-    cv_.notify_all();
   }
 
  private:
@@ -367,8 +377,6 @@ class NngRequester final : public RpcRequester {
   std::string endpoint_;
   bool broken_ = false;  // 受 io_mutex_ 保护
   std::mutex io_mutex_;
-  std::mutex wait_mutex_;
-  std::condition_variable cv_;
   std::atomic<bool> closed_{false};
 };
 
@@ -396,16 +404,25 @@ class NngResponder final : public RpcResponder {
     }
     for (;;) {
       if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-      if (RemainingMs(deadline) <= 0) return TransferStatus::kTimeout;
-      void* data = nullptr;
-      size_t size = 0;
-      int r = 0;
+      // 剩余预算通过 socket 超时选项下发，不再是"非阻塞 + 定时等待切片"：
+      // 请求到达由 NNG 直接唤醒本次调用，超时才走定时器。
+      const int left = RemainingMs(deadline);
+      if (left <= 0) return TransferStatus::kTimeout;
+      nng_socket sock{0};
       {
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-        r = nng_recv(sock_->Socket(), &data, &size,
-                     NNG_FLAG_ALLOC | NNG_FLAG_NONBLOCK);
+        if (!sock_) return TransferStatus::kIoError;
+        const int set_r =
+            nng_socket_set_ms(sock_->Socket(), NNG_OPT_RECVTIMEO, left);
+        if (set_r != 0) return MapNngStatus(set_r);
+        sock = sock_->Socket();
       }
+      // 锁外阻塞：Close() 才能在另一线程取得 io_mutex_ 并 nng_close，
+      // 以 NNG_ECLOSED 取消本次挂起读。
+      void* data = nullptr;
+      size_t size = 0;
+      const int r = nng_recv(sock, &data, &size, NNG_FLAG_ALLOC);
       if (r == 0) {
         request->assign(static_cast<char*>(data), size);
         nng_free(data, size);
@@ -413,11 +430,8 @@ class NngResponder final : public RpcResponder {
         return TransferStatus::kOk;
       }
       TransferStatus status = MapNngStatus(r);
-      if (status == TransferStatus::kWouldBlock) {
-        std::unique_lock<std::mutex> wait_lock(wait_mutex_);
-        WaitSlice(cv_, wait_lock, deadline, closed_);
-        continue;
-      }
+      if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
+      if (status == TransferStatus::kTimeout) continue;  // 下一轮按剩余预算重算
       return status;
     }
   }
@@ -430,14 +444,20 @@ class NngResponder final : public RpcResponder {
     }
     for (;;) {
       if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-      if (RemainingMs(deadline) <= 0) return TransferStatus::kTimeout;
-      int r = 0;
+      const int left = RemainingMs(deadline);
+      if (left <= 0) return TransferStatus::kTimeout;
+      nng_socket sock{0};
       {
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-        r = nng_send(sock_->Socket(), const_cast<char*>(frame.data()),
-                     frame.size(), NNG_FLAG_NONBLOCK);
+        if (!sock_) return TransferStatus::kIoError;
+        const int set_r =
+            nng_socket_set_ms(sock_->Socket(), NNG_OPT_SENDTIMEO, left);
+        if (set_r != 0) return MapNngStatus(set_r);
+        sock = sock_->Socket();
       }
+      const int r = nng_send(sock, const_cast<char*>(frame.data()),
+                             frame.size(), 0);
       TransferStatus status = MapNngStatus(r);
       if (status == TransferStatus::kOk) {
         // 记下最后一帧的发出时刻：Close() 据此决定是否留刷出窗口。
@@ -446,9 +466,9 @@ class NngResponder final : public RpcResponder {
             std::memory_order_release);
         return status;
       }
-      if (status != TransferStatus::kWouldBlock) return status;
-      std::unique_lock<std::mutex> wait_lock(wait_mutex_);
-      WaitSlice(cv_, wait_lock, deadline, closed_);
+      if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
+      if (status == TransferStatus::kTimeout) continue;  // 下一轮重算剩余预算
+      return status;
     }
   }
 
@@ -459,23 +479,21 @@ class NngResponder final : public RpcResponder {
       std::lock_guard<std::mutex> lock(io_mutex_);
       if (sock_) sock_->Close();
     }
-    cv_.notify_all();
   }
 
  private:
   // 应答帧写出后立刻 nng_close：NNG 关闭 socket 会取消该 pipe 上挂起的读，
-  // 内核于是以 RST 而非 FIN 中止连接，**对端尚未取走的已收数据被一并丢弃**，
-  // 调用方拿到的是 kTransport 而不是业务结果。实测（tests/runtime_shutdown_test.cpp
-  // 的排空用例）关停紧跟最后一次应答时必定命中。
+  // 内核可能以 RST 而非 FIN 中止连接，**对端尚未取走的已收数据会被一并丢弃**，
+  // 调用方拿到的是传输错误而不是业务结果。关停紧跟最后一次应答时实测会命中
+  // （tests/runtime_shutdown_test.cpp 的排空用例）。
   //
-  // 因此关停前给最后一帧留一个有限的刷出窗口：对端在自己的轮询切片内就会把
-  // 帧取进用户态，取走之后再收到 RST 也无损。窗口按「最近一次应答的时刻」算，
-  // 空闲已久的关停不付这份代价——服务常态关停通常是秒级空闲后发生。
-  //
-  // 4 个切片：一个切片是轮询粒度（Windows 上 wait_for 受计时器精度影响实际可达
-  // 2 倍），再留一倍给线程调度。
-  static constexpr auto kReplyFlushWindow =
-      std::chrono::milliseconds(4 * kPollSliceMs);
+  // G15 之后对端阻塞在 nng_recv 上，帧到达即被唤醒取进用户态，窗口不再由
+  // "对端轮询切片"推出；这里保留 20 ms 作为按实测重定的保守下限：spike 在
+  // Windows 回环上让对端延迟 0–200 ms 才 recv（每档 200 次）均 0 丢失，但
+  // send 返回到对端真正进入下一次 recv 之间仍有调度空档，且 RST 对未读缓冲
+  // 的处置不保证跨平台一致。窗口按「最近一次应答的时刻」算，空闲已久的关停
+  // 不付这份代价——服务常态关停通常是秒级空闲后发生。
+  static constexpr auto kReplyFlushWindow = std::chrono::milliseconds(20);
 
   void FlushRecentReply() {
     const std::int64_t ticks = last_reply_ticks_.load(std::memory_order_acquire);
@@ -489,8 +507,6 @@ class NngResponder final : public RpcResponder {
 
   std::unique_ptr<NngSocket> sock_;
   std::mutex io_mutex_;
-  std::mutex wait_mutex_;
-  std::condition_variable cv_;
   std::atomic<bool> closed_{false};
   // 最后一次成功应答的 steady_clock 刻度；0 表示从未应答。
   std::atomic<std::int64_t> last_reply_ticks_{0};

@@ -1,0 +1,70 @@
+{
+  "tool": "bench_pubsub",
+  "schema": 1,
+  "env": {
+    "backend": "nng",
+    "build_type": "Release",
+    "compiler": "MSVC 194435209",
+    "os": "Windows 10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "cores": 16,
+    "commit": "45299a3",
+    "firefly_version": "0.1.0",
+    "protobuf_version": "6.33.4",
+    "nng_version": "1.11.0"
+  },
+  "params": {
+    "mode": "inproc",
+    "rate": 10000,
+    "size": 1024,
+    "duration_s": 5,
+    "warmup_s": 1,
+    "subscribers": 1,
+    "slow_subscribers": 0,
+    "latency_enabled": false,
+    "channel": "bench/pubsub"
+  },
+  "subscribers": [
+    {
+      "index": 0,
+      "slow": false,
+      "received": 25915,
+      "first_seq": 9991,
+      "last_seq": 59920,
+      "expected": 49930,
+      "lost": 24015,
+      "drop_rate": 0.480973
+    }
+  ],
+  "result": {
+    "sent": 49930,
+    "accepted": 49930,
+    "window_s": 5.00076,
+    "publish_rate": 9984.49,
+    "received_total": 25915,
+    "expected_total": 49930,
+    "lost_total": 24015,
+    "effective_throughput": 5182.22,
+    "effective_drop_rate": 0.480973
+  },
+  "resources": {
+    "before": {
+      "cpu_s": 0.28125,
+      "rss_bytes": 12132352,
+      "threads": 41,
+      "handles": 173,
+      "valid": true
+    },
+    "after": {
+      "cpu_s": 1.70312,
+      "rss_bytes": 12292096,
+      "threads": 41,
+      "handles": 173,
+      "valid": true
+    }
+  },
+  "notes": [
+    "delivery is best-effort; loss is expected above the transport's capacity"
+  ]
+}

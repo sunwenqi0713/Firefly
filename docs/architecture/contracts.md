@@ -47,7 +47,7 @@
 | 执行位置 | 约束 |
 | --- | --- |
 | Reader / Service 自有线程 | 同一端点回调串行。业务异常在 Reader 记日志，在 Service 映射为服务失败。避免在回调中等待依赖本回调结束的操作 |
-| Client I/O 线程 | 同步与异步请求共用同一执行者。请求表、队列与请求终态分别保护，兑现动作在内部锁外执行 |
+| Client I/O 线程 | 同步与异步请求共用同一执行者。请求表、队列与请求终态分别保护，兑现动作在内部锁外执行。NNG 适配器直接在该执行者线程上阻塞收发（预算经 socket 超时选项下发，见 §7），不再为 requester 另起线程 |
 | 兼容异步回调重载 | 每次调用可启动一个等待线程，future 就绪后触发回调。该回调有独立线程与对象生命周期，调用者负责所捕获对象的存续 |
 | Registry Watch | 回调在发现派发锁内执行，须快速返回且不得重入 Registry。`Unwatch()` 返回后该订阅停止派发 |
 
@@ -152,12 +152,12 @@ stateDiagram-v2
 
 面向适配器的不可打折项（完整声明见 [endpoint_api.h](../../include/firefly/detail/endpoint_api.h) 与 [interfaces.h](../../src/core/interfaces.h)）：
 
-- `Deadline` 是 `steady_clock` **绝对时间点**。`Exchange` 在连接、发送、接收每个阻塞点**之前**重算剩余预算，任一步耗尽即 `kTimeout`；不得把传入值再加一次超时，也不得各步骤共用一次算出的剩余毫秒数。
+- `Deadline` 是 `steady_clock` **绝对时间点**。`Exchange` 在连接、发送、接收每个阻塞点**之前**重算剩余预算，任一步耗尽即 `kTimeout`；不得把传入值再加一次超时，也不得各步骤共用一次算出的剩余毫秒数。NNG 后端把每次重算出的剩余预算直接作为 socket 超时选项（`SENDTIMEO` / `RECVTIMEO`）下发并就地阻塞在收发调用上，等待由数据到达或关停唤醒；不再把等待切成固定短切片轮询。NNG 定时器的系统粒度只影响超时/截止路径的唤醒精度（Windows 上约 15 ms），成功路径不经过定时器。
 - 一次 `Exchange` **至多投递一次**：不得启用承载协议自身的自动重发（NNG req0 的 `REQ_RESENDTIME` 须设为 0）。重发会让同一次调用二次进入服务端 handler，破坏"取消只影响本地等待"与"每次调用只执行一次"的可预期性。
 - `UpdatePublishers` 收到**当前地址全集**：适配器自行去重、建连、断开已移除地址；重复传入同一集合必须是 no-op；空串地址忽略。
 - `ReplyToken` **不透明**：只有虚析构函数，具体类型留在适配器内。Core 只把 `Receive` 产出的 `unique_ptr` 原样交给 `Reply`（或让它在超时路径析构）。
 - 四角色的 `Close()` 都**幂等且可跨线程调用**：返回后任何阻塞 I/O 已被唤醒并以 `kClosed` 结束；此后新调用立即返回 `kClosed`（含 `RpcResponder::Reply()`，两个后端一致）。
-- **已经写出的最后一帧不许被关停吞掉。** NNG 关闭 socket 会取消该 pipe 上挂起的读，内核于是以 RST 而非 FIN 中止连接，对端尚未取走的已收数据被一并丢弃——调用方看到的是传输错误而不是业务结果。应答端因此在关停前给最近一次应答留一个**有限的刷出窗口**（对端在自己的轮询粒度内就会把帧取进用户态），并按「最近一次应答的时刻」计算剩余窗口，空闲已久的关停不付这份代价。
+- **已经写出的最后一帧不许被关停吞掉。** NNG 关闭 socket 会取消该 pipe 上挂起的读，内核于是以 RST 而非 FIN 中止连接，对端尚未取走的已收数据被一并丢弃——调用方看到的是传输错误而不是业务结果。应答端因此在关停前给最近一次应答留一个**有限的刷出窗口**并保留该窗口：对端阻塞在收帧上、帧到达即被唤醒取进用户态，窗口不再由"对端轮询粒度"推出，现取 20 ms 的保守下限（spike 实测 Windows 回环上对端延迟至 200 ms 才收帧仍无丢失）；窗口按「最近一次应答的时刻」计算剩余时间，空闲已久的关停不付这份代价。
 - 所有后端错误**必须收口**到 `TransferStatus`（`kOk/kTimeout/kClosed/kWouldBlock/kIoError/kInvalidArgument`）。后端专有错误码（如 `NNG_EAGAIN`）不得跨过适配器边界。
 - 载荷是**字节串**：Pub/Sub 为序列化后的 protobuf，RPC 为 `FFRP` 帧。适配器不解析业务内容，也不解析响应帧里的业务 `ErrorCode`。
 - 接收方向有**分配之前的硬上限**：订阅端、RPC 请求端与 RPC 响应端三条接收路径，都在建立任何 listener/dialer 之前设置 `NNG_OPT_RECVMAXSZ`（订阅端为负载上限，RPC 两端为负载上限 + 帧头），设置后立即回读校验，不一致或设置失败都让**建端失败**，不得静默降级为"不限"。这样对端声称要发一个巨大消息时不会被本进程分配；被丢弃的帧在接收侧不可观测，因此不计入 `EndpointStats::oversize`。
@@ -203,6 +203,7 @@ Pub/Sub 与 RPC 请求携带 Protobuf 字节，零字节也是合法消息（全
 | 关停唤醒在途 I/O，且每条请求只兑现一次 | `rpc_timing_test::shutdown_releases_inflight`、`concurrency_contract_test::rpc_settle_once_queue_full_stale_handle`、`request_cancel_test` |
 | 超时后到达的响应不得污染下一条请求 | `backend_contract_test::late_response_isolation`、`response_matching` |
 | 四角色 `Close()` 幂等、可跨线程唤醒阻塞 I/O；此后返回 `kClosed` | `backend_contract_test::close_and_deadline`、`fake_transport_test` |
+| 同步往返不等固定等待切片：收发阻塞由数据到达直接唤醒，最短一次往返远低于切片量级 | `backend_contract_test::roundtrip_not_poll_bound`（旧轮询实现最短 ≥ 20 ms 必红） |
 | 响应与请求一一对应，`ReplyToken` 不跨请求复用 | `backend_contract_test::response_matching` |
 | 同一端点的回调串行；不同端点可并行 | `backend_contract_test::callback_order`、`callback_contract_test` |
 | 同键多记录、按 `backend` 过滤、按独立 `id` 注销 | `registry_contract_test::multi_record_and_backend_filter`、`discovery_test` |

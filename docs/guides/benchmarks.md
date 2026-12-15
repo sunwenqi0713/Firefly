@@ -158,9 +158,24 @@ RPC 的口径：
 | `result.qps` | `ok / elapsed_s` |
 | `result.latency_us.{p50,p95,p99,max}` | **只统计成功调用**的往返耗时 |
 
-`elapsed_s` 覆盖整个窗口（`--restart` 时含重建服务的停顿），不是各轮成功耗时之和。每次 `SendRequest` 都会重新查发现记录，端点未变时复用已建连接——所以延迟既不是编解码成本，也不是建连成本，真正的下限在下面的等待切片。
+`elapsed_s` 覆盖整个窗口（`--restart` 时含重建服务的停顿），不是各轮成功耗时之和。每次 `SendRequest` 都会重新查发现记录，端点未变时复用已建连接——所以稳态延迟的构成是序列化 + 本机回环传输 + 服务端处理，不含建连成本；口径上的其余注意点见下面的「延迟数字怎么读」。
 
-**延迟数字怎么读。** Release 三轮基线里同步 RPC 的 p50 是 30–53 ms、p99 60 ms 上下、单客户端 qps 19–36，与消息大小和客户端数基本无关。原因是 NNG requester 收帧用**非阻塞 `nng_recv` + 定时等待切片**（`kPollSliceMs = 20`）：响应只有在对齐到切片边界时才被看见，一次调用至少付一个切片；而 Windows 上 `cv.wait_for` 的实际粒度是 13–28 ms（`wait_for(1ms)` 实测 13.4 ms、`wait_for(20ms)` 实测 28.2 ms），于是常见两个切片。这份基线里的 RPC 延迟只能当作**同一台机器上的相对量**，用来对比改动前后；不要解释成业务耗时，也不要当成分位上限。机制与收口标准见 [known-gaps.md](../architecture/known-gaps.md) G15。
+**延迟数字怎么读。** NNG 适配器的 requester / responder 四条收发路径现在都是**阻塞调用 + 完成即唤醒**：每次阻塞前把剩余预算作为 `SENDTIMEO` / `RECVTIMEO` 下发给 socket，数据到达或关停直接唤醒调用，不再有 20 ms 切片轮询，也不再为 requester 另起线程（它直接跑在 Client 的单 I/O 执行者上）。同一台机器、同矩阵、Release 三轮对照（原始 JSON 见 `bench-out/2026-12-15-g15-before` 与 `bench-out/2026-12-15-g15-after`）：
+
+| 场景 | p50 中位数（前 → 后） | p99 中位数（前 → 后） | qps 中位数（前 → 后） |
+| --- | --- | --- | --- |
+| clients=1, size=64 | 55.3 ms → 50 µs | 64.6 ms → 139 µs | 18.8 → 16963 |
+| clients=1, size=1024 | 44.9 ms → 52 µs | 62.8 ms → 85 µs | 24.2 → 18024 |
+| clients=4, size=64 | 41.8 ms → 79 µs | 63.1 ms → 184 µs | 104 → 44718 |
+| clients=4, size=1024 | 40.7 ms → 77 µs | 63.4 ms → 238 µs | 106 → 43660 |
+| restart, clients=1, size=64 | 53.4 ms → 53 µs | 65.1 ms → 184 µs | 18.6 → 554 |
+
+读法（数字仍然只能在同一台机器上前后比较，但不再需要为机制折扣）：
+
+- 改造前的 30–53 ms / 19–36 qps 是**切片等待**的代价（一次同步调用至少排两个切片，Windows 上 `cv.wait_for` 实际粒度 13–28 ms），不是业务耗时；表中「前」列只作历史对照。
+- 改造后的 p50 落在 50–80 µs，量级是序列化 + 回环 + 服务端处理。4 客户端比 1 客户端略高，是因为 Service handler 仍是**单线程串行**：并发请求在服务端排队，不是新增的 I/O 线程瓶颈（本轮前后线程数不变：单客户端 43、4 客户端 49）。`restart` 场景的 qps 只反映重建服务停顿在 `elapsed_s` 里的占比，其 p50 与稳态接近。
+- **超时/截止路径**仍走 NNG 自己的定时器，受系统计时粒度影响（Windows 上 `RECVTIMEO=5 ms` 实测 6–26 ms、p50 约 15.6 ms）；成功路径由数据到达直接唤醒、不经过定时器。因此 p99 尾部里的超时样本、以及关停唤醒时延（`nng_close` 撤销已连接 pipe 约 16–22 ms）不要当作稳态耗时。
+- 留档目录里的 `env.commit` 来自构建配置期；本轮前后两套二进制都在 2026-12-15 同机重建，对照以目录名与本节为准。机制与守卫见 [contracts.md](../architecture/contracts.md) §7、`backend_contract_test::requester_close_wakes_exchange` 与 `backend_contract_test::roundtrip_not_poll_bound`（后者是 G15 的最小复现：旧轮询实现下必红）。
 
 ## 4. 参数矩阵与留档
 
