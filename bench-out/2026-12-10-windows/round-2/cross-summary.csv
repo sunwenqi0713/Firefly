@@ -1,8 +1,0 @@
-scenario,commit,os,build_type,size,rate,subscribers,slow,sent,received,lost,drop_rate,throughput,clients,calls,ok,timeout,error,qps,p99_us
-cross_pubsub_size64_rate1000_subs1_slow0,816ad68,Windows 10.0.26300,Release,64,1000,1,0,4988,4988,0,0.0,997.3307207054095,,,,,,,
-cross_pubsub_size1024_ratemax_subs1_slow0,816ad68,Windows 10.0.26300,Release,1024,0,1,0,48894,23889,24950,0.5108622207661909,4777.723556423098,,,,,,,
-cross_pubsub_size1024_ratemax_subs4_slow0,816ad68,Windows 10.0.26300,Release,1024,0,4,0,37128,96295,52217,0.35160121741004097,19258.691860930227,,,,,,,
-cross_pubsub_size1024_ratemax_subs4_slow2,816ad68,Windows 10.0.26300,Release,1024,0,4,2,45602,51372,131086,0.7184447927742275,10274.256160413754,,,,,,,
-cross_rpc_clients1_size64,816ad68,Windows 10.0.26300,Release,,,,,,,,,,1,500,500,0,0,23.6748,64224.8
-cross_rpc_clients4_size64,816ad68,Windows 10.0.26300,Release,,,,,,,,,,4,2000,2000,0,0,88.2619,65016.2
-cross_rpc_clients4_size1024,816ad68,Windows 10.0.26300,Release,,,,,,,,,,4,1200,1200,0,0,75.4404,66514.5

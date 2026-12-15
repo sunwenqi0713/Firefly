@@ -160,7 +160,7 @@ RPC 的口径：
 
 `elapsed_s` 覆盖整个窗口（`--restart` 时含重建服务的停顿），不是各轮成功耗时之和。每次 `SendRequest` 都会重新查发现记录，端点未变时复用已建连接——所以稳态延迟的构成是序列化 + 本机回环传输 + 服务端处理，不含建连成本；口径上的其余注意点见下面的「延迟数字怎么读」。
 
-**延迟数字怎么读。** NNG 适配器的 requester / responder 四条收发路径现在都是**阻塞调用 + 完成即唤醒**：每次阻塞前把剩余预算作为 `SENDTIMEO` / `RECVTIMEO` 下发给 socket，数据到达或关停直接唤醒调用，不再有 20 ms 切片轮询，也不再为 requester 另起线程（它直接跑在 Client 的单 I/O 执行者上）。同一台机器、同矩阵、Release 三轮对照（原始 JSON 见 `bench-out/2026-12-15-g15-before` 与 `bench-out/2026-12-15-g15-after`）：
+**延迟数字怎么读。** NNG 适配器的 requester / responder 四条收发路径现在都是**阻塞调用 + 完成即唤醒**：每次阻塞前把剩余预算作为 `SENDTIMEO` / `RECVTIMEO` 下发给 socket，数据到达或关停直接唤醒调用，不再有 20 ms 切片轮询，也不再为 requester 另起线程（它直接跑在 Client 的单 I/O 执行者上）。同一台机器（Windows 16 核）、同矩阵、Release 三轮对照（2026-12-15；原始结果不入库，规则见 §4）：
 
 | 场景 | p50 中位数（前 → 后） | p99 中位数（前 → 后） | qps 中位数（前 → 后） |
 | --- | --- | --- | --- |
@@ -175,7 +175,7 @@ RPC 的口径：
 - 改造前的 30–53 ms / 19–36 qps 是**切片等待**的代价（一次同步调用至少排两个切片，Windows 上 `cv.wait_for` 实际粒度 13–28 ms），不是业务耗时；表中「前」列只作历史对照。
 - 改造后的 p50 落在 50–80 µs，量级是序列化 + 回环 + 服务端处理。4 客户端比 1 客户端略高，是因为 Service handler 仍是**单线程串行**：并发请求在服务端排队，不是新增的 I/O 线程瓶颈（本轮前后线程数不变：单客户端 43、4 客户端 49）。`restart` 场景的 qps 只反映重建服务停顿在 `elapsed_s` 里的占比，其 p50 与稳态接近。
 - **超时/截止路径**仍走 NNG 自己的定时器，受系统计时粒度影响（Windows 上 `RECVTIMEO=5 ms` 实测 6–26 ms、p50 约 15.6 ms）；成功路径由数据到达直接唤醒、不经过定时器。因此 p99 尾部里的超时样本、以及关停唤醒时延（`nng_close` 撤销已连接 pipe 约 16–22 ms）不要当作稳态耗时。
-- 留档目录里的 `env.commit` 来自构建配置期；本轮前后两套二进制都在 2026-12-15 同机重建，对照以目录名与本节为准。机制与守卫见 [contracts.md](../architecture/contracts.md) §7、`backend_contract_test::requester_close_wakes_exchange` 与 `backend_contract_test::roundtrip_not_poll_bound`（后者是 G15 的最小复现：旧轮询实现下必红）。
+- 前后两套二进制都在 2026-12-15 同机重建；原始结果里的 `env.commit` 来自构建配置期，不用于区分前后，对照以本节的机器、日期与参数矩阵为准。机制与守卫见 [contracts.md](../architecture/contracts.md) §7、`backend_contract_test::requester_close_wakes_exchange` 与 `backend_contract_test::roundtrip_not_poll_bound`（后者是 G15 的最小复现：旧轮询实现下必红）。
 
 ## 4. 参数矩阵与留档
 
@@ -188,7 +188,7 @@ python scripts/bench_baseline.py \
     --rpc build-release/firefly_bench_rpc \
     --scaling build-release/firefly_bench_scaling \
     --soak build-release/firefly_bench_soak \
-    --out bench-out/2026-12-10-windows --rounds 3 --with-cross scripts/bench_cross.py
+    --out bench-out/<tag> --rounds 3 --with-cross scripts/bench_cross.py
 ```
 
 - 每轮一个子目录，保留原始 JSON；`baseline.csv` 是每轮每场景一行，
@@ -219,8 +219,14 @@ bench-out/summary-rpc.csv / summary-rpc.md  RPC：成功率、QPS 与延迟分�
   所以它不进 `baseline.csv`（那里每行是一个吞吐场景）。
 
 留档要求：**同一台机器、Release、至少三轮**。`bench_baseline.py` 把三轮、四类
-矩阵与启停 soak 一次跑完；结果目录整份提交或作为 CI 产物保存，commit 号在每份
-JSON 里。跨机器对比没有意义：绝对数字随 CPU、内核调度与构建类型变化。
+矩阵与启停 soak 一次跑完；commit 号在每份 JSON 里。跨机器对比没有意义：绝对数字
+随 CPU、内核调度与构建类型变化。
+
+**留档策略：结论进文档，原始数据不入库。** `bench-out/` 是本地/CI 的临时输出目录
+（已 `.gitignore`）；CI 运行把整份结果作为 Workflow artifact 保存，本地运行由采集者
+决定保留或丢弃。仓库只留可长期复用的知识——机制、口径、量级、边界，以及机器、构建
+类型与日期限定；需要复核某次数字时，从 git 历史中的移除前版本或外部归档取原始 JSON。
+这样新采集的数百个文件不会污染提交，文档也不必承担逐轮流水。
 
 单独跑 soak（不跑矩阵）时，一条 200 轮的长跑本身就够，同一台机器上跑两次看
 `slope_per_round` 是否可重复即可：
@@ -231,8 +237,26 @@ $RUN --json bench-out/soak/endpoints-1.json 2>/dev/null
 $RUN --json bench-out/soak/endpoints-2.json 2>/dev/null
 ```
 
-已留档的实测见 [../../../bench-out/2026-12-14-soak/README.md](../../bench-out/2026-12-14-soak/README.md)
-（Release/NNG 与内存后端各两段 200 轮）。
+2026-12-14 在 Windows 16 核上的一次 200 轮留档（Release/NNG 与 Debug/内存后端各一段，
+原始 JSON 不入库）给出量级参考：两段各 200 轮、每轮 4 通道各 10 条并做一次 RPC，
+送达 8000/8000、RPC 成功 200/200，全部无掉帧；Release/NNG 线程数全程 40、句柄数首轮
+补平后 195→201 不再变，RSS 斜率 +2.4（endpoints）/ +0.5（instances）KiB/轮；memory
+Debug 线程 1、句柄 93 全程不变，RSS 斜率 +2.5 / +3.2 KiB/轮（Debug 绝对值不可与
+Release 跨构建比较）。同一次测量还验证了「端点登记按令牌注销」的收益：同配置内存后端
+endpoints 段 RSS 斜率从 +11.7 KiB/轮 降到 +2.5 KiB/轮，且随端点数放大（1 通道
+4.9、8 通道 19.6 KiB/轮）的现象消失。
+
+**最近一次 Windows Release 基线的量级（2026-12-15，16 核，三轮中位数；原始结果不入库）**，
+只作同机对比参照：
+
+- 同进程 Pub/Sub：限速 1000 时准确落在约 997 msg/s；不限速单订阅者约 4.6–5.6k msg/s
+  （64B / 1024B / 64KB 差别不大）；4 订阅者约 17–20k，8 订阅者约 35k；
+  `slow_ratio=0.5`（慢订阅者 `sleep 500µs`）时总有效吞吐约减半（4 订阅者约 9–10k）。
+  瓶颈在接收/投递侧丢弃而非发布速率，`accepted == sent` 不代表送达（见 §3）。
+- 跨进程 Pub/Sub（2026-12-10 留档）：吞吐与同进程同量级（4 订阅者约 19k/s、慢订阅者
+  约减半）；跨进程只在同机比吞吐，不把延迟纳入结论。
+- 启停 soak（每轮末尾 `--rounds 100 --endpoints 4`）：线程与句柄斜率三轮均为 0.0，
+  RSS 斜率在 +1.9–6.2 KiB/轮 间波动；判泄漏以线程/句柄为主，RSS 只看是否持续线性。
 
 ## 5. CI
 

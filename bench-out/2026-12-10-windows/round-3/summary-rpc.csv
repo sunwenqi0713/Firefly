@@ -1,6 +1,0 @@
-scenario,backend,build_type,commit,os,cpu,cores,clients,calls_per_client,size,restart,calls,ok,timeout,error,success_rate,elapsed_s,qps,p50_us,p95_us,p99_us,cpu_s,rss_bytes,threads,handles
-rpc_clients1_size64,nng,Release,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,1,200,64,False,200,200,0,0,1,9.53955,20.9653,50061.7,62258.2,65127.3,0.34375,11952128,43,175
-rpc_clients1_size1024,nng,Release,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,1,200,1024,False,200,200,0,0,1,9.50995,21.0306,49963.3,60393.9,65056.4,0.1875,12029952,43,175
-rpc_clients4_size64,nng,Release,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,4,200,64,False,800,800,0,0,1,11.4014,70.1671,60934.3,63864.5,64901.1,0.5,12623872,49,217
-rpc_clients4_size1024,nng,Release,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,4,200,1024,False,800,800,0,0,1,10.1646,78.7047,51943.4,63672.9,67859.7,0.84375,12992512,49,219
-rpc_restart_clients1_size64,nng,Release,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,1,200,64,True,200,200,0,0,1,10.6256,18.8225,51469.3,63482.1,65656,0.203125,11997184,43,184

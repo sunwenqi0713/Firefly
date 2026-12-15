@@ -1,9 +1,0 @@
-scenario,commit,os,cpu,cores,build_type,slow_ratio,subscribers,slow,sent,received,lost,drop_rate,throughput,window_s
-slow0.0_subs1,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0,1,0,1505377,15536,1484154,0.989641,5178.66,3
-slow0.0_subs2,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0,2,0,97760,29607,164102,0.847157,9868.83,3.00005
-slow0.0_subs4,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0,4,0,48916,59228,134550,0.694351,19741.9,3.00012
-slow0.0_subs8,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0,8,0,27157,120461,94602,0.43988,40152.8,3.00006
-slow0.5_subs1,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0.5,1,0,1573045,16087,1545966,0.989701,5362.32,3.00001
-slow0.5_subs2,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0.5,2,1,101953,15585,187014,0.923075,5194.99,3
-slow0.5_subs4,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0.5,4,2,42561,28326,140976,0.83269,9441.91,3.00003
-slow0.5_subs8,816ad68,Windows 10.0.26300,AMD Ryzen 7 8845HS w/ Radeon 780M Graphics,16,Release,0.5,8,4,23443,50414,135466,0.728782,16804.5,3.00003
