@@ -239,7 +239,8 @@ class NngReplyToken final : public ReplyToken {
 // 剩余预算一律通过 socket 超时选项（SENDTIMEO / RECVTIMEO）在每次阻塞调用
 // 之前下发，并就地阻塞在 NNG 调用上，由数据到达/关闭直接唤醒；不再有
 // "非阻塞调用 + 短切片定时等待"的轮询循环。注意 NNG 的定时器受系统计时
-// 粒度影响（Windows 上 5 ms 实际 6–26 ms、p50 约 15.6 ms），只影响超时/截止
+// 粒度影响（Windows 约 15.6 ms，同机 Release 实测分布见
+// docs/guides/benchmarks.md 的「超时/截止路径的唤醒精度」小节），只影响超时/截止
 // 路径的唤醒精度，成功路径由数据到达唤醒、不经过定时器。
 
 class NngRequester final : public RpcRequester {
@@ -322,7 +323,17 @@ class NngRequester final : public RpcRequester {
       }
       TransferStatus status = MapNngStatus(r);
       if (closed_.load(std::memory_order_acquire)) return TransferStatus::kClosed;
-      if (status == TransferStatus::kTimeout) continue;  // 下一轮按剩余预算重算
+      if (status == TransferStatus::kTimeout) {
+        // req0 在 nng_recv 超时后不能在同一 socket 上再次接收（再调会得到
+        // NNG_ESTATE）；请求已经发出，重发会重复执行，因此超时即结束本次
+        // Exchange。NNG 定时器可能比 steady_clock 截止点早不到 1ms 醒来，
+        // 此时用短 yield 补到 deadline，维持「kTimeout 不早于截止时间」。
+        MarkBroken();
+        while (std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::yield();
+        }
+        return TransferStatus::kTimeout;
+      }
       MarkBroken();
       return status;
     }

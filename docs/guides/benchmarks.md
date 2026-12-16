@@ -125,6 +125,34 @@ python scripts/bench_cross.py build/firefly_bench_pubsub build/firefly_bench_rpc
 会把分配器的驻留算进来，短程线性增长常见于堆未归还，判断泄漏要看它是否
 持续线性、以及线程/句柄是否同步增长。
 
+### `firefly_bench_timeout`
+
+超时/截止路径的唤醒精度：测 `kTimeout` 相对预算截止时刻的延后，不测成功
+路径。两条路径：
+
+- `queue`：前一条请求占住 Client 的唯一 I/O 执行者，后一条请求的预算到期由
+  独立的排队到期线程兑现（`ClientCore::ExpiryLoop`）；
+- `wait`：单条请求在 I/O 执行者中等待响应直到预算耗尽（NNG 走 `RECVTIMEO`，
+  内存后端走 `wait_until`）。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--path both\|queue\|wait` | 测哪条路径（默认 `both`） |
+| `--budgets LIST` | 逗号分隔的预算毫秒列表（默认 `1,5,10,15,25,50,100`） |
+| `--rounds N` | 每个预算的样本数，默认 100 |
+| `--warmup N` | 预热调用次数，默认 3 |
+| `--service NAME` / `--domain NAME` | 服务名 / 命名域（默认带 pid 后缀） |
+| `--high-res` | 仅 Windows：进程内调用 `timeBeginPeriod(1)` 做对照，**不是库默认行为** |
+| `--json PATH` | 写结果 JSON |
+
+口径：`late_ms = 返回时刻 - t0 - budget`，`t0` 取在调用 API 之前（早于内部
+deadline），因此是偏大的保守值；`early` 统计 `late_ms < 0` 的样本，契约要求
+恒为 0。`wait` 路径在超时后按契约标记连接失配并在下一次调用重建连接，NNG 的
+`late_ms` 因而包含重建 socket 的开销，不全是定时器粒度；`handler_started`
+给出超时返回前 handler 已进入的样本数。服务端 handler 由门闸阻塞以制造
+「服务端不回包」的时序；超时返回必须全部是 `kTimeout`，出现其它错误码时
+工具以非零退出并打印原因。
+
 ## 3. 口径
 
 发布与订阅两侧分开统计，不把"本地接受"当成"对端收到"：
@@ -176,6 +204,31 @@ RPC 的口径：
 - 改造后的 p50 落在 50–80 µs，量级是序列化 + 回环 + 服务端处理。4 客户端比 1 客户端略高，是因为 Service handler 仍是**单线程串行**：并发请求在服务端排队，不是新增的 I/O 线程瓶颈（本轮前后线程数不变：单客户端 43、4 客户端 49）。`restart` 场景的 qps 只反映重建服务停顿在 `elapsed_s` 里的占比，其 p50 与稳态接近。
 - **超时/截止路径**仍走 NNG 自己的定时器，受系统计时粒度影响（Windows 上 `RECVTIMEO=5 ms` 实测 6–26 ms、p50 约 15.6 ms）；成功路径由数据到达直接唤醒、不经过定时器。因此 p99 尾部里的超时样本、以及关停唤醒时延（`nng_close` 撤销已连接 pipe 约 16–22 ms）不要当作稳态耗时。
 - 前后两套二进制都在 2026-12-15 同机重建；原始结果里的 `env.commit` 来自构建配置期，不用于区分前后，对照以本节的机器、日期与参数矩阵为准。机制与守卫见 [contracts.md](../architecture/contracts.md) §7、`backend_contract_test::requester_close_wakes_exchange` 与 `backend_contract_test::roundtrip_not_poll_bound`（后者是 G15 的最小复现：旧轮询实现下必红）。
+
+### 超时/截止路径的唤醒精度
+
+`firefly_bench_timeout --path both` 的实测（2026-12-16，Windows 10.0.26300，
+16 核，Release，每预算 100 样本，原始 JSON 不入库；复跑参数见 §2）。所有样本
+`early = 0`，即 `kTimeout` 不早于截止时间兑现：
+
+| 构建 / 路径 | 预算 1–100 ms 的 p50 | p99 | 最大 | 说明 |
+| --- | --- | --- | --- | --- |
+| NNG / queue | 1.1–9.0 ms | 10.7–14.9 ms | 23.8 ms | 纯库内排队到期线程 + Windows 等待粒度 |
+| NNG / wait | 20.5–31.5 ms | 30.6–40.9 ms | 48.6 ms | 含 NNG `RECVTIMEO` 与超时后重建 req socket |
+| 内存 / queue | 0.3–9.1 ms | 10.5–18.0 ms | 22.9 ms | 与 NNG 构建共用同一 `queue` 实现 |
+| 内存 / wait | 0.2–9.2 ms | 10.2–15.1 ms | 16.7 ms | 内存后端 `wait_until` |
+
+- 延后不随预算同比例缩小：`queue` 与内存 `wait` 的尾部约 11–23 ms，与 Windows
+  约 15.6 ms 的计时粒度同量级；NNG `wait` 的尾部约 31–49 ms，除 NNG 自身定时器
+  外还含每次超时后重建 socket 的代价（`nng_close` 约 16–22 ms，见上文）。
+- `--high-res`（进程内 `timeBeginPeriod(1)`）在同一台机器上对 NNG `wait` 无可测
+  改善（p50 20.7–30.4 ms、最大 46.6 ms），对 `queue` 与内存 `wait` 的部分小预算
+  样本有改善但全预算不单调；库默认不调用它，宿主可按需自行设置。
+- 因此语义仍是下界保证（[known-gaps.md](../architecture/known-gaps.md) G16）：
+  调用方不应依赖毫秒级精确截止，严格上限应留余量或主动取消。测量过程中还暴露
+  并修复了一处 `req0` 超时重试缺陷：NNG 提前醒来、剩余不足 1 ms 时原实现会再次
+  调用 `nng_recv` 并得到 `NNG_ESTATE`，把本应 `kTimeout` 的调用误报成
+  `kTransport`；现在超时即标记失配结束交换，并在 deadline 前补足等待。
 
 ## 4. 参数矩阵与留档
 
@@ -269,12 +322,14 @@ Windows 与 Linux 系统包两个作业在配置时打开 `-DFIREFLY_BUILD_BENCH
 - 扩展性工具：`points` 数量与 `--counts` 一致，每个点的 `sent`、`window_s` 非零；
 - soak 工具：`rounds` 数量与 `--rounds` 一致（两段各一半）、每轮
   `resources_valid` 为真且 `threads`、`rss_bytes` 非零、`received >= sent`、
-  `summary` 两段都带 `slope_per_round`。
+  `summary` 两段都带 `slope_per_round`；
+- 超时工具：`results` 行数与预算 × 路径数一致，每行 `samples`/`timeout` 等于
+  `--rounds`、`other == 0`、`early == 0`，分位单调。
 
 ## 6. 当前边界
 
 已交付：同进程 Pub/Sub 与 RPC、跨进程 Pub/Sub 与 RPC、订阅者数量/慢订阅者
-曲线、端点与实例反复启停的资源趋势、三轮基线汇总。
+曲线、端点与实例反复启停的资源趋势、超时路径唤醒精度、三轮基线汇总。
 
 仍然不做或不做承诺的部分：
 

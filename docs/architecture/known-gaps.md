@@ -22,7 +22,7 @@
 | G10 | Registry 回调持锁派发、`RuntimeConfig` 外部装配 | 未实现。Watch 回调在派发锁内执行，因此禁止重入 Registry |
 | G11 | 二进制 ABI | 无稳定 ABI 承诺。源码级 `[[deprecated]]` 兼容已提供；返回类型变更即 ABI 不兼容，真正的二进制灰度需版本化 soname |
 | G12 | 新生产后端与 NNG 进程互通 | 需要共同线上协议或桥接，当前未实现。`backend` 字段可用于过滤不兼容地址（与 G2 相关） |
-| G16 | 超时/截止路径的唤醒精度 | Windows 计时器粒度约 15.6 ms（NNG `SENDTIMEO`/`RECVTIMEO`、内存后端 `wait_until`、排队到期线程同受约束，实测单次可到 26 ms、慢机偶发更高）。语义为下界保证：`kTimeout` 不早于绝对截止时间兑现，唤醒可延后一个粒度加调度延迟；成功路径不受影响。不计划修复：库不调用 `timeBeginPeriod` 改进程全局分辨率、不回到切片轮询，也不自建高精度定时器去取消阻塞的 NNG 调用。见 [contracts.md](contracts.md) §7 |
+| G16 | 超时/截止路径的唤醒精度 | Windows 计时粒度约 15.6 ms，NNG 超时后还要重建 req socket（`nng_close` 约 16–22 ms）；NNG `RECVTIMEO`、内存后端 `wait_until` 与排队到期线程同受约束。2026-12-16 同机 Release 实测（`firefly_bench_timeout`，每预算 100 样本）：NNG 等待路径 p99 30–41 ms、最大约 49 ms，内存等待与排队到期最大约 17/23 ms，见 [benchmarks.md](../guides/benchmarks.md) 的超时唤醒精度小节。语义为下界保证：`kTimeout` 不早于绝对截止时间兑现，唤醒可延后；成功路径不受影响。不计划修复：库不调用 `timeBeginPeriod` 改进程全局分辨率、不回到切片轮询，也不自建高精度定时器去取消阻塞的 NNG 调用。见 [contracts.md](contracts.md) §7 |
 
 ## 三、测试环境的已知抖动
 

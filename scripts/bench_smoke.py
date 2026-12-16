@@ -104,6 +104,35 @@ def check_scaling(doc, expected_points):
     return [p["subscribers"] for p in points]
 
 
+def check_timeout(doc, budgets, rounds, paths):
+    require(doc.get("tool") == "bench_timeout", "unexpected tool name")
+    require(doc.get("schema") == 1, "unexpected schema version")
+    env = doc.get("env", {})
+    require(env.get("backend") in ("nng", "memory"), "missing backend")
+    results = doc.get("results", [])
+    require(len(results) == len(budgets) * len(paths),
+            "unexpected timeout result count")
+    seen = set()
+    for item in results:
+        path = item.get("path")
+        budget = item.get("budget_ms")
+        seen.add((path, budget))
+        require(path in paths, "unexpected timeout path")
+        require(budget in budgets, "budget not echoed")
+        require(item.get("samples") == rounds,
+                "timeout sample count mismatch")
+        require(item.get("timeout") == rounds,
+                "not every sample ended in kTimeout")
+        require(item.get("other") == 0, "unexpected non-timeout outcome")
+        require(item.get("early") == 0,
+                "timeout returned before the budget elapsed")
+        late = item.get("late_ms", {})
+        require(late.get("max", 0) >= late.get("p99", 0) >= late.get("p50", 0),
+                "timeout latency percentiles out of order")
+    require(len(seen) == len(results), "duplicate timeout rows")
+    return len(results)
+
+
 def check_soak(doc, expected_rounds_per_phase):
     require(doc.get("tool") == "bench_soak", "unexpected tool name")
     require(doc.get("schema") == 1, "unexpected schema version")
@@ -136,13 +165,15 @@ def check_soak(doc, expected_rounds_per_phase):
 
 
 def main() -> int:
-    if len(sys.argv) not in (3, 4, 5):
+    if len(sys.argv) not in (3, 4, 5, 6):
         print("usage: bench_smoke.py <firefly_bench_pubsub> <firefly_bench_rpc>"
-              " [firefly_bench_scaling] [firefly_bench_soak]", file=sys.stderr)
+              " [firefly_bench_scaling] [firefly_bench_soak]"
+              " [firefly_bench_timeout]", file=sys.stderr)
         return 2
     pubsub_exe, rpc_exe = sys.argv[1], sys.argv[2]
     scaling_exe = sys.argv[3] if len(sys.argv) >= 4 else None
     soak_exe = sys.argv[4] if len(sys.argv) >= 5 else None
+    timeout_exe = sys.argv[5] if len(sys.argv) >= 6 else None
     common = ["--size", "64", "--duration", "1", "--warmup", "0.2"]
 
     single = run(pubsub_exe, ["--rate", "500"] + common)
@@ -170,6 +201,12 @@ def main() -> int:
                              "--drain-ms", "500"])
         phases = check_soak(doc, 2)
         print("bench smoke: soak rounds {} ok".format(phases))
+
+    if timeout_exe:
+        doc = run(timeout_exe, ["--path", "both", "--budgets", "5,15",
+                                "--rounds", "3", "--warmup", "1"])
+        rows = check_timeout(doc, [5, 15], 3, ("queue", "wait"))
+        print("bench smoke: timeout rows {} ok".format(rows))
 
     print("bench smoke OK")
     return 0

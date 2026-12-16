@@ -56,10 +56,18 @@ if(FIREFLY_BUILD_BENCHMARKS)
   target_link_libraries(firefly_bench_soak PRIVATE
       firefly bench_messages bench_support)
 
+  add_executable(firefly_bench_timeout bench_timeout.cpp)
+  target_link_libraries(firefly_bench_timeout PRIVATE
+      firefly bench_messages bench_support)
+  if(WIN32)
+    # timeBeginPeriod/timeEndPeriod：仅 --high-res 对照测量用。
+    target_link_libraries(firefly_bench_timeout PRIVATE winmm)
+  endif()
+
   if(MSVC)
     foreach(_bench_tgt IN ITEMS bench_messages bench_support firefly_bench_pubsub
                                firefly_bench_rpc firefly_bench_scaling
-                               firefly_bench_soak)
+                               firefly_bench_soak firefly_bench_timeout)
       target_compile_options(${_bench_tgt} PRIVATE /utf-8 /EHsc)
     endforeach()
   endif()
@@ -73,7 +81,8 @@ if(FIREFLY_BUILD_BENCHMARKS)
                      $<TARGET_FILE:firefly_bench_pubsub>
                      $<TARGET_FILE:firefly_bench_rpc>
                      $<TARGET_FILE:firefly_bench_scaling>
-                     $<TARGET_FILE:firefly_bench_soak>)
+                     $<TARGET_FILE:firefly_bench_soak>
+                     $<TARGET_FILE:firefly_bench_timeout>)
     set_tests_properties(bench_smoke PROPERTIES
         TIMEOUT 180
         RUN_SERIAL TRUE
