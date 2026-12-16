@@ -81,16 +81,23 @@ jobs:
       # VCPKG_APPLOCAL_DEPS=OFF 时不把依赖 DLL 拷到产物旁，测试进程必须在 PATH
       # 里找到 vcpkg 的 bin（x64-windows 的 Debug 依赖落在 debug/bin）。
       # 缺这一步时用例在启动阶段就以 0xc0000135 退出，看起来像断言失败。
+      #
+      # 只注入 debug/bin：GITHUB_PATH 是逐行前插（后写入的行排在更前面），
+      # 先前同时写 debug/bin 与 Release 的 bin 时，bin 反而排在 debug/bin 前面。
+      # 同名依赖 abseil_dll.dll / nng.dll 从 Release 加载，而 libprotobufd.dll
+      # 只有 Debug 版本，混用后进程在启动阶段挂住且零输出：ctest 只看到 120s
+      # Timeout，跨进程子进程 60s 打不出 STAGE/READY。本作业全程 Debug，
+      # 不存在需要 Release bin 的场景。
       - name: 注入依赖 DLL 路径
         shell: bash
         run: |
           # 写进 PATH 时用 Windows 形式（反斜杠），避免混用分隔符影响 DLL 搜索。
-          for d in "$GITHUB_WORKSPACE/build/vcpkg_installed/$VCPKG_TRIPLET/debug/bin" \
-                   "$GITHUB_WORKSPACE/build/vcpkg_installed/$VCPKG_TRIPLET/bin"; do
-            if [ -d "$d" ]; then
-              printf '%s\n' "$d" | tr '/' '\\' >> "$GITHUB_PATH"
-            fi
-          done
+          d="$GITHUB_WORKSPACE/build/vcpkg_installed/$VCPKG_TRIPLET/debug/bin"
+          if [ ! -d "$d" ]; then
+            echo "::error::缺少 Debug 依赖目录：$d" >&2
+            exit 1
+          fi
+          printf '%s\n' "$d" | tr '/' '\\' >> "$GITHUB_PATH"
           cat "$GITHUB_PATH"
 
       - name: 全量测试
@@ -177,6 +184,16 @@ jobs:
           key: ${{ runner.os }}-vcpkg-archives-${{ hashFiles('vcpkg.json') }}
           restore-keys: ${{ runner.os }}-vcpkg-archives-
 
+      # 测试固定端口全部低于 38400（37221/37222、373xx、374xx、375xx、376xx～38399），
+      # 而 Linux 默认临时端口范围 32768–60999 与之重叠：并行用例的出站连接可能
+      # 恰好以某个测试端口为源端口，随后监听该端口的用例 bind 得到 EADDRINUSE，
+      # 或回落 follower 拨号得到 ECONNREFUSED（日志里的 "is held but nobody answers"）。
+      # 把临时端口范围收紧到 49152 以上，与测试端口不相交。
+      - name: 收紧临时端口范围
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_port_range="49152 65535"
+          cat /proc/sys/net/ipv4/ip_local_port_range
+
       - name: 配置 + 构建（NNG 后端）
         run: |
           cmake -S . -B build -G Ninja \
@@ -247,6 +264,16 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y cmake ninja-build g++ python3 \
             libprotobuf-dev protobuf-compiler libnng-dev
+
+      # 测试固定端口全部低于 38400（37221/37222、373xx、374xx、375xx、376xx～38399），
+      # 而 Linux 默认临时端口范围 32768–60999 与之重叠：并行用例的出站连接可能
+      # 恰好以某个测试端口为源端口，随后监听该端口的用例 bind 得到 EADDRINUSE，
+      # 或回落 follower 拨号得到 ECONNREFUSED（日志里的 "is held but nobody answers"）。
+      # 把临时端口范围收紧到 49152 以上，与测试端口不相交。
+      - name: 收紧临时端口范围
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_port_range="49152 65535"
+          cat /proc/sys/net/ipv4/ip_local_port_range
 
       - name: 配置 + 构建 + 测试
         run: |
