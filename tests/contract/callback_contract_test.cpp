@@ -50,16 +50,15 @@ static bool WaitUntil(const std::function<bool()>& pred,
 }
 
 // 单次 Write 可能落在订阅握手完成之前被静默丢弃；以「观察到结果」为条件
-// 重发，而不是写一次再固定等几百毫秒。
+// 重发同一帧，而不是写一次再固定等几百毫秒。每次重发都用同一个序号，
+// 只要任意一帧送达就必然包含该序号，不依赖「第几次写入成功」。
 static bool WriteUntil(const std::shared_ptr<firefly::Writer<Chatter>>& writer,
                        const std::function<bool()>& pred,
-                       std::chrono::milliseconds timeout, int first_seq = 1) {
+                       std::chrono::milliseconds timeout, int seq = 1) {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
-  int offset = 0;
   while (std::chrono::steady_clock::now() < deadline) {
     if (pred()) return true;
-    writer->Write(MakeMsg(first_seq + offset));
-    ++offset;
+    writer->Write(MakeMsg(seq));
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   return pred();
@@ -201,7 +200,7 @@ int main() {
     auto all = obs_reader->GetAllObserved();
     FF_REQUIRE(all.size() >= 1, 31, "observe mode frames",
                "GetAllObserved().size()=" + std::to_string(all.size()));
-    // 重发会写入多帧，最后一帧才是 42；用「包含 42」判定，不依赖帧数。
+    // 重发写入的都是同一序号 42；收到任意一帧即应含 42，不依赖帧数或写入次数。
     bool saw42 = false;
     std::string seqs;
     for (const auto& msg : all) {

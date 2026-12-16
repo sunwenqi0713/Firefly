@@ -132,6 +132,21 @@ bool HasPayloadOfSize(const std::vector<std::shared_ptr<Chatter>>& all,
   return false;
 }
 
+// 等到观察队列里真的出现指定负载大小的帧。Stats().recv 在入队之前就已加一
+// （见 reader_core 的接收循环），只看到 recv 增长就立刻 GetAllObserved() 会
+// 在「计数已变、帧尚未入队」的窗口里清空队列而扑空；这里的每次拉取都会拿走
+// 当前队列中的帧，因此按 1ms 节奏持续拉到目标出现或超时。
+bool WaitObservedSize(firefly::Reader<Chatter>* reader,
+                      std::size_t payload_bytes,
+                      std::chrono::milliseconds limit) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  for (;;) {
+    if (HasPayloadOfSize(reader->GetAllObserved(), payload_bytes)) return true;
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(1ms);
+  }
+}
+
 // 恰好达到上限：投递成功，不因边界值被拒。
 int TestExactLimitDelivered(const std::string& backend,
                             const std::shared_ptr<InjectionContext>& ctx) {
@@ -156,7 +171,7 @@ int TestExactLimitDelivered(const std::string& backend,
     return 107;
   }
   if (writer->Stats().oversize != 0) return 108;
-  if (!HasPayloadOfSize(reader->GetAllObserved(), firefly::kMaxPayloadBytes)) {
+  if (!WaitObservedSize(reader.get(), firefly::kMaxPayloadBytes, 5s)) {
     return 109;
   }
   return 0;
@@ -221,7 +236,7 @@ int TestEmptyPayloadDelivered(const std::string& backend,
   if (!WaitUntil([&] { return reader->Stats().recv > before; }, 3s)) {
     return 147;
   }
-  if (!HasPayloadOfSize(reader->GetAllObserved(), 0)) return 148;
+  if (!WaitObservedSize(reader.get(), 0, 3s)) return 148;
   if (writer->Stats().oversize != 0) return 149;
   return 0;
 }
