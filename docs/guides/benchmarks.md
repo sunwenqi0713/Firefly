@@ -224,7 +224,8 @@ RPC 的口径：
 - `--high-res`（进程内 `timeBeginPeriod(1)`）在同一台机器上对 NNG `wait` 无可测
   改善（p50 20.7–30.4 ms、最大 46.6 ms），对 `queue` 与内存 `wait` 的部分小预算
   样本有改善但全预算不单调；库默认不调用它，宿主可按需自行设置。
-- 因此语义仍是下界保证（[known-gaps.md](../architecture/known-gaps.md) G16）：
+- 因此语义仍是下界保证（[known-gaps.md](../architecture/known-gaps.md) G16、
+  [ADR-0012](../decisions/0012-timeout-wakeup-lower-bound-and-timer-granularity.md)）：
   调用方不应依赖毫秒级精确截止，严格上限应留余量或主动取消。测量过程中还暴露
   并修复了一处 `req0` 超时重试缺陷：NNG 提前醒来、剩余不足 1 ms 时原实现会再次
   调用 `nng_recv` 并得到 `NNG_ESTATE`，把本应 `kTimeout` 的调用误报成
