@@ -145,6 +145,9 @@ class Client : public ClientBase {
    * @param[in] timeout 端到端预算，从入队时刻起算；排队、服务查询、连接、发送、
    *                    接收共用同一绝对截止时间，任一步耗尽即以 kTimeout 失败。
    *                    排队到期由独立机制兑现，不需要等前一条请求完成。
+   *                    kTimeout 不早于预算耗尽兑现，但唤醒可能因系统计时粒度
+   *                    （Windows 上约 15 ms）略晚；需要严格截止应在业务层留余量
+   *                    或使用取消，不要依赖毫秒级精确时刻。
    * @return 调用结果；失败原因见 code，不会出现"所有失败都是空指针"的情形。
    * @retval kOk              response 非空，正常结果。
    * @retval kNotReady        客户端未初始化或已 Shutdown。

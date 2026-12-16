@@ -291,6 +291,9 @@ int TestQueuedDeadlineSettlesOnTime() {
   if (int e = Check(queued.Wait(500ms), 14)) return e;
   if (int e = Check(queued.Code() == ErrorCode::kTimeout, 15)) return e;
   const auto waited = std::chrono::steady_clock::now() - started;
+  // 下界：kTimeout 不得早于预算兑现（外部计时起点早于入队时的 deadline）。
+  if (int e = Check(waited >= 100ms, 22)) return e;
+  // 上界只验有界返回，不收紧到毫秒级：含系统计时粒度（Windows 约 15 ms）与调度余量。
   if (int e = Check(waited < 600ms, 16)) return e;
   // 过期请求从未进入传输层。
   if (int e = Check(counter->sends() == 0, 17)) return e;
@@ -407,7 +410,9 @@ int TestDiscoveryTimeoutSettlesBudget() {
   if (int e = Check(probe.Wait(1s), 63)) return e;
   if (int e = Check(probe.Code() == ErrorCode::kTimeout, 64)) return e;
   const auto waited = std::chrono::steady_clock::now() - started;
-  // 预算是 150ms，不能拖到 Registry 自己的超时（秒级）。
+  // 下界：kTimeout 不得早于 150ms 预算兑现。
+  if (int e = Check(waited >= 150ms, 54)) return e;
+  // 上界：预算 150ms，不能拖到 Registry 自己的超时（秒级）；留出计时粒度与调度余量。
   if (int e = Check(waited < 600ms, 65)) return e;
   // 发现阶段未通过，服务端执行次数为 0。
   if (int e = Check(counter->sends() == 0, 66)) return e;

@@ -152,7 +152,7 @@ stateDiagram-v2
 
 面向适配器的不可打折项（完整声明见 [endpoint_api.h](../../include/firefly/detail/endpoint_api.h)、[transport.h](../../src/core/transport.h)、[registry.h](../../src/core/registry.h) 与 [injection.h](../../src/core/injection.h)）：
 
-- `Deadline` 是 `steady_clock` **绝对时间点**。`Exchange` 在连接、发送、接收每个阻塞点**之前**重算剩余预算，任一步耗尽即 `kTimeout`；不得把传入值再加一次超时，也不得各步骤共用一次算出的剩余毫秒数。NNG 后端把每次重算出的剩余预算直接作为 socket 超时选项（`SENDTIMEO` / `RECVTIMEO`）下发并就地阻塞在收发调用上，等待由数据到达或关停唤醒；不再把等待切成固定短切片轮询。NNG 定时器的系统粒度只影响超时/截止路径的唤醒精度（Windows 上约 15 ms），成功路径不经过定时器。
+- `Deadline` 是 `steady_clock` **绝对时间点**。`Exchange` 在连接、发送、接收每个阻塞点**之前**重算剩余预算，任一步耗尽即 `kTimeout`；不得把传入值再加一次超时，也不得各步骤共用一次算出的剩余毫秒数。NNG 后端把每次重算出的剩余预算直接作为 socket 超时选项（`SENDTIMEO` / `RECVTIMEO`）下发并就地阻塞在收发调用上，等待由数据到达或关停唤醒；不再把等待切成固定短切片轮询。**超时语义是下界保证**：`kTimeout` 不得早于绝对截止时间兑现；唤醒可因系统计时粒度延后（NNG 定时器、内存后端 `wait_until` 与排队到期线程同受约束；Windows 上约 15.6 ms 量级、实测单次可到 26 ms，慢机偶发更高），成功路径不经过定时器。调用方不得依赖毫秒级精确的截止时刻，需要严格上限时应在业务层留余量或主动取消。见 [known-gaps.md](known-gaps.md) G16。
 - 一次 `Exchange` **至多投递一次**：不得启用承载协议自身的自动重发（NNG req0 的 `REQ_RESENDTIME` 须设为 0）。重发会让同一次调用二次进入服务端 handler，破坏"取消只影响本地等待"与"每次调用只执行一次"的可预期性。
 - `UpdatePublishers` 收到**当前地址全集**：适配器自行去重、建连、断开已移除地址；重复传入同一集合必须是 no-op；空串地址忽略。
 - `ReplyToken` **不透明**：只有虚析构函数，具体类型留在适配器内。Core 只把 `Receive` 产出的 `unique_ptr` 原样交给 `Reply`（或让它在超时路径析构）。

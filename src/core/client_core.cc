@@ -131,21 +131,18 @@ struct ClientCore final : ClientHandle {
     expiry_thread_ = std::thread([this] { ExpiryLoop(); });
   }
 
-  static int RemainingMs(Deadline deadline) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= deadline) return 0;
-    return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                deadline - now).count());
-  }
-
   // 提交点之前：预算检查与服务发现。不触碰传输，因此这一步获胜的取消必然
   // 让服务端执行次数为 0。发现查询接收同一条绝对 deadline：到期报
   // kTimeout，注册中心不可达报 kTransport，两者都不折叠成"没有服务"。
+  // 预算耗尽直接比较绝对时间点，不做毫秒向下取整：剩余不足 1ms 仍算未到期，
+  // 保证 kTimeout 不早于截止时间兑现；适配器下发 NNG 毫秒超时另用向上取整。
   ErrorCode ResolveTarget(const QueuedCall& call, std::string* address) {
     if (shutdown_requested_.load(std::memory_order_acquire)) {
       return ErrorCode::kNotReady;
     }
-    if (RemainingMs(call.deadline) <= 0) return ErrorCode::kTimeout;
+    if (std::chrono::steady_clock::now() >= call.deadline) {
+      return ErrorCode::kTimeout;
+    }
     const QueryResult result = registry->Query(
         RegistryKind::kService, service_name, backend_, call.deadline);
     if (shutdown_requested_.load(std::memory_order_acquire)) {

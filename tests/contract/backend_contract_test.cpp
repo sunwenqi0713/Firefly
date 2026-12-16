@@ -367,9 +367,12 @@ int TestAbsoluteDeadline(const std::string& backend,
 
   auto first = client->AsyncSendRequest(MakeReq(3, 4), 5s);
   if (entered.get_future().wait_for(2s) != std::future_status::ready) return 143;
+  const auto expired_started = std::chrono::steady_clock::now();
   auto expired = client->AsyncSendRequest(MakeReq(5, 6), 50ms);
-  // 前一条请求仍占着执行者，排队请求必须按自己的截止时间兑现。
+  // 前一条请求仍占着执行者，排队请求必须按自己的截止时间兑现，且不得早于预算；
+  // 上界 500ms 留出系统计时粒度（Windows 约 15 ms）与调度余量。
   if (expired.future.wait_for(500ms) != std::future_status::ready) return 144;
+  if (std::chrono::steady_clock::now() - expired_started < 50ms) return 148;
   release.set_value();
   if (SettledCode(expired.future) != ErrorCode::kTimeout) return 145;
   if (SettledCode(first.future) != ErrorCode::kOk) return 146;
